@@ -42,6 +42,7 @@ def _restore_helpdesk_session(
     fast_model: str,
     audit_file: Path,
     response_cache: FAQResponseCache | None = None,
+    use_mcp: bool = False,
 ) -> HelpdeskSession:
     session = HelpdeskSession(
         session_id=stored.session_id,
@@ -52,6 +53,7 @@ def _restore_helpdesk_session(
         fast_model=fast_model,
         trace_file=audit_file,
         response_cache=response_cache,
+        use_mcp=use_mcp,
     )
     if stored.history:
         session.history = list(stored.history)
@@ -82,6 +84,11 @@ def main() -> int:
         default=str(SESSIONS_DB_FILE),
         help=f"Đường dẫn SQLite lưu phiên (mặc định: {SESSIONS_DB_FILE})",
     )
+    parser.add_argument(
+        "--mcp",
+        action="store_true",
+        help="Gọi API đơn hàng/tồn kho/ticket qua MCP Server (#9) thay cho import trực tiếp",
+    )
     args = parser.parse_args()
 
     try:
@@ -92,6 +99,7 @@ def main() -> int:
         return 1
 
     settings = get_settings(load_env_file=False)
+    use_mcp = args.mcp or settings.use_mcp
     fast_model = settings.fast_model
     memory_store = CustomerMemoryStore()
     session_store = SessionStore(args.sessions_db)
@@ -114,6 +122,7 @@ def main() -> int:
         fast_model=fast_model,
         audit_file=audit_file,
         response_cache=faq_cache,
+        use_mcp=use_mcp,
     )
 
     label = f"{session.session_id}" + (f" ({active_name})" if active_name else "")
@@ -180,6 +189,7 @@ def main() -> int:
                 fast_model=fast_model,
                 audit_file=audit_file,
                 response_cache=faq_cache,
+                use_mcp=use_mcp,
             )
             name_info = f" | name={active_name}" if active_name else ""
             print(f"[Phiên mới] id={session.session_id}{name_info} (đã nạp lại Memory từ đĩa)")
@@ -204,6 +214,7 @@ def main() -> int:
                 fast_model=fast_model,
                 audit_file=audit_file,
                 response_cache=faq_cache,
+                use_mcp=use_mcp,
             )
             turns = sum(1 for m in session.history if m.get("role") == "user")
             name_info = f" ({active_name})" if active_name else ""
@@ -235,6 +246,7 @@ def main() -> int:
                     fast_model=fast_model,
                     audit_file=audit_file,
                     response_cache=faq_cache,
+                    use_mcp=use_mcp,
                 )
                 print(f"[Phiên mới tự động] id={session.session_id}")
             continue
