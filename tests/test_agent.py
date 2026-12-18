@@ -191,3 +191,80 @@ def test_multi_turn_and_returning_customer_memory_across_sessions(tmp_path):
     sent_to_llm = c2.received_messages[-1][-1]["content"]
     assert "Chỉ liên hệ sau 19h tối" in sent_to_llm
     assert "source=session-1" in sent_to_llm
+
+
+def test_agent_executes_return_skill_and_tracks_cache_telemetry(tmp_path):
+    tickets_file = tmp_path / "tickets.json"
+    mem_file = tmp_path / "memory.json"
+    client = FakeClient(
+        [
+            _fake_resp('{"intent": "warranty_return", "order_id": "DH-2026-009"}'),
+            _fake_resp(
+                tool_calls=[{"id": "c1", "name": "siro_load_skill", "arguments": '{"skill_name": "doi-tra-bao-hanh"}'}],
+                finish_reason="tool_calls",
+            ),
+            _fake_resp(
+                tool_calls=[
+                    {
+                        "id": "c2",
+                        "name": "siro_run_return_verifier",
+                        "arguments": '{"order_id": "DH-2026-009", "is_defect": false, "target_sku": "KB-K2PRO"}',
+                    }
+                ],
+                finish_reason="tool_calls",
+            ),
+            _fake_resp(
+                tool_calls=[
+                    {
+                        "id": "c3",
+                        "name": "siro_create_ticket",
+                        "arguments": json.dumps(
+                            {
+                                "order_id": "DH-2026-009",
+                                "issue_type": "doi_tra",
+                                "note": "Đổi sang KB-K2PRO",
+                                "idempotency_key": "req-DH-2026-009-doi_tra",
+                            },
+                            ensure_ascii=False,
+                        ),
+                    }
+                ],
+                finish_reason="tool_calls",
+            ),
+            _fake_resp(
+                tool_calls=[
+                    {
+                        "id": "c4",
+                        "name": "siro_run_return_verifier",
+                        "arguments": '{"order_id": "DH-2026-009", "is_defect": false, "target_sku": "KB-K2PRO", "check_ticket": true}',
+                    }
+                ],
+                finish_reason="tool_calls",
+            ),
+            _fake_resp("Đã tiếp nhận phiếu TK-0001 (VERIFIED PASSED). Tổng cần thanh toán thêm: 1.644.500đ."),
+        ]
+    )
+    session = HelpdeskSession(
+        session_id="skill-session",
+        memory_store=CustomerMemoryStore(mem_file),
+        client=client,
+        tickets_file=tickets_file,
+    )
+    res = session.send("Đơn DH-2026-009 mình muốn đổi sang bàn phím KB-K2PRO", max_steps=8)
+    assert res.stop_reason == "completed"
+    assert res.tool_calls_used == 4
+    assert session.cache_telemetry.prefix_invalidations == 0
+
+    tool_spans = [s for s in res.trace if s["event"] == "tool_call"]
+    assert [s["tool"] for s in tool_spans] == [
+        "siro_load_skill",
+        "siro_run_return_verifier",
+        "siro_create_ticket",
+        "siro_run_return_verifier",
+    ]
+    assert tool_spans[-1]["observation"]["verdict"] == "PASSED"
+
+    # Kiểm tra Keep-Warm khi người dùng treo máy (tab vẫn mở, prefix 50k token)
+    ping_dec = session.check_or_send_keep_warm(prefix_tokens=50_000, tab_alive=True, p_return=0.60, dry_run=True)
+    assert ping_dec.should_ping is True
+    assert session.cache_telemetry.keep_warm_pings_sent == 1

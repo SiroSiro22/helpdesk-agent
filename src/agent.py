@@ -15,8 +15,16 @@ from dotenv import load_dotenv
 from openai import OpenAI
 from pydantic import ValidationError
 
+from src.cache_manager import (
+    CacheTelemetry,
+    KeepWarmDecision,
+    KeepWarmManager,
+    compute_prefix_hash,
+    extract_cached_tokens,
+)
 from src.memory import CustomerMemoryStore
 from src.schemas import IntentClassification
+from src.skills import DEFAULT_SKILLS_DIR, discover_skills, render_skill_catalog
 from src.tools import (
     INVENTORY_FILE,
     ORDERS_FILE,
@@ -29,18 +37,28 @@ from src.tools import (
 DEFAULT_BASE_URL = "https://api-fit.hcmus.edu.vn/v1"
 DEFAULT_MODEL = "Qwen-27B"
 
-# Giữ SYSTEM_PROMPT hoàn toàn bất biến để tối ưu Prompt Caching (tránh Prefix Cache Invalidation)
-SYSTEM_PROMPT = (
-    "Bạn là trợ lý CSKH của cửa hàng thiết bị công nghệ hư cấu SiroTech. "
-    "Nguyên tắc bắt buộc:\n"
-    "1. Luôn dùng siro_lookup_order khi tra đơn hàng và siro_lookup_inventory khi tra tồn kho/giá.\n"
-    "2. Chỉ gọi siro_create_ticket SAU KHI đã kiểm tra đơn tồn tại và có đủ lý do rõ ràng từ khách; "
-    "luôn truyền idempotency_key ổn định để chống tạo trùng.\n"
-    "3. TUYỆT ĐỐI không tự ý hoàn tiền (hoàn tiền là thao tác mức 3 cần quản lý phê duyệt).\n"
-    "4. Chỉ trả lời dựa trên dữ liệu Tool và Customer Memory cung cấp, không tự bịa số liệu.\n"
-    "5. Nếu gặp lỗi từ Tool, hãy đọc trường 'hint' để tự sửa tham số; nếu không thể xử lý, báo rõ cho khách.\n"
-    "6. Trả lời ngắn gọn, lịch sự, rõ ràng bằng tiếng Việt."
-)
+
+def build_system_prompt(skills_dir: Path = DEFAULT_SKILLS_DIR) -> str:
+    """Dựng SYSTEM_PROMPT tĩnh kèm <available_skills> (Mức 1 Discovery) — bất biến để giữ Prefix Cache."""
+    catalog = render_skill_catalog(discover_skills(skills_dir))
+    return (
+        "Bạn là trợ lý CSKH của cửa hàng thiết bị công nghệ hư cấu SiroTech. "
+        "Nguyên tắc bắt buộc:\n"
+        "1. Luôn dùng siro_lookup_order khi tra đơn hàng và siro_lookup_inventory khi tra tồn kho/giá.\n"
+        "2. Nếu yêu cầu của khách khớp một Skill trong <available_skills>, hãy gọi siro_load_skill(skill_name) "
+        "để đọc quy trình trước khi hành động và tuân thủ bước Verification bằng script xác định.\n"
+        "3. Chỉ gọi siro_create_ticket SAU KHI đã kiểm tra đơn tồn tại và có đủ lý do rõ ràng từ khách; "
+        "luôn truyền idempotency_key ổn định để chống tạo trùng.\n"
+        "4. TUYỆT ĐỐI không tự ý hoàn tiền (hoàn tiền là thao tác mức 3 cần quản lý phê duyệt).\n"
+        "5. Chỉ trả lời dựa trên dữ liệu Tool và Customer Memory cung cấp, không tự bịa số liệu.\n"
+        "6. Nếu gặp lỗi từ Tool, hãy đọc trường 'hint' để tự sửa tham số; nếu không thể xử lý, báo rõ cho khách.\n"
+        "7. Trả lời ngắn gọn, lịch sự, rõ ràng bằng tiếng Việt.\n\n"
+        f"{catalog}"
+    )
+
+
+# Giữ SYSTEM_PROMPT hoàn toàn bất biến trong suốt phiên để tối ưu Prompt Caching (KV Cache Hit)
+SYSTEM_PROMPT = build_system_prompt()
 
 
 def get_llm_client() -> tuple[OpenAI, str]:
@@ -150,6 +168,7 @@ class AgentRunResult:
     customer_id: str | None = None
     recalled_memory: list[dict[str, Any]] = field(default_factory=list)
     prompt_tokens: int = 0
+    cached_tokens: int = 0
     completion_tokens: int = 0
     total_tokens: int = 0
     trace: list[dict[str, Any]] = field(default_factory=list)
@@ -273,6 +292,7 @@ def run_helpdesk_agent(
         max_same_observation=max_same_observation,
     )
     prompt_tokens = 0
+    cached_tokens = 0
     completion_tokens = 0
     tool_calls_used = 0
 
@@ -290,6 +310,7 @@ def run_helpdesk_agent(
             customer_id=resolved_cid,
             recalled_memory=recalled_memory,
             prompt_tokens=prompt_tokens,
+            cached_tokens=cached_tokens,
             completion_tokens=completion_tokens,
             total_tokens=prompt_tokens + completion_tokens,
             trace=trace,
@@ -308,6 +329,7 @@ def run_helpdesk_agent(
         usage = getattr(resp, "usage", None)
         if usage is not None:
             prompt_tokens += getattr(usage, "prompt_tokens", 0) or 0
+            cached_tokens += extract_cached_tokens(usage)
             completion_tokens += getattr(usage, "completion_tokens", 0) or 0
 
         messages.append(_assistant_to_dict(msg))
@@ -419,6 +441,33 @@ class HelpdeskSession:
         self.tickets_file = tickets_file
         self.trace_file = trace_file
         self.history: list[dict[str, Any]] = [{"role": "system", "content": SYSTEM_PROMPT}]
+        self.cache_telemetry = CacheTelemetry(prefix_hash=compute_prefix_hash(SYSTEM_PROMPT, TOOLS_SPEC))
+        self.keep_warm = KeepWarmManager()
+
+    def check_or_send_keep_warm(
+        self,
+        *,
+        prefix_tokens: int,
+        tab_alive: bool,
+        p_return: float | None = None,
+        idle_seconds: float | None = None,
+        dry_run: bool = False,
+    ) -> KeepWarmDecision:
+        """Đánh giá 4 cổng và gửi Keep-Warm Ping (tối đa 3 lần) khi user treo máy nhưng chưa thoát app."""
+        decision = self.keep_warm.send_ping_if_worth(
+            client=self.client,
+            model=self.model or DEFAULT_MODEL,
+            prefix_messages=self.history,
+            tools_spec=TOOLS_SPEC,
+            prefix_tokens=prefix_tokens,
+            tab_alive=tab_alive,
+            p_return=p_return,
+            idle_seconds=idle_seconds,
+            dry_run=dry_run,
+        )
+        if decision.should_ping:
+            self.cache_telemetry.keep_warm_pings_sent += 1
+        return decision
 
     def remember(
         self,
@@ -448,6 +497,9 @@ class HelpdeskSession:
         max_tool_calls: int = 10,
         classify_first: bool = True,
     ) -> AgentRunResult:
+        # Người dùng hoạt động lại -> reset bộ đếm Keep-Warm ping và kiểm tra ổn định Prefix Cache
+        self.keep_warm.reset_on_user_activity()
+        self.cache_telemetry.check_prefix(self.history[0]["content"], TOOLS_SPEC)
         res = run_helpdesk_agent(
             user_query,
             client=self.client,
@@ -463,6 +515,7 @@ class HelpdeskSession:
             tickets_file=self.tickets_file,
             trace_file=self.trace_file,
         )
+        self.cache_telemetry.record_usage(res.prompt_tokens, res.cached_tokens)
         if res.customer_id and not self.customer_id:
             self.customer_id = res.customer_id
         # Chỉ cập nhật history nếu kết thúc bình thường; lỗi/dừng cưỡng bức giữ sạch lượt trước

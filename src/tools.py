@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import re
 import unicodedata
@@ -12,13 +13,28 @@ from typing import Any, Callable
 from pydantic import BaseModel, Field, ValidationError
 
 from src.schemas import TicketIssueType, TicketRecord, normalize_phone
+from src.skills import DEFAULT_SKILLS_DIR, load_skill_content
 
 DATA_DIR = Path(__file__).resolve().parent.parent / "data"
 ORDERS_FILE = DATA_DIR / "orders.json"
 INVENTORY_FILE = DATA_DIR / "inventory.json"
 TICKETS_FILE = DATA_DIR / "tickets.json"
+VERIFY_RETURN_SCRIPT = (
+    Path(__file__).resolve().parent.parent / "skills" / "doi-tra-bao-hanh" / "scripts" / "verify_return.py"
+)
 
 ORDER_ID_PATTERN = re.compile(r"^DH-\d{4}-\d{3}$")
+
+
+def _load_verify_return_fn():
+    spec = importlib.util.spec_from_file_location("siro_verify_return", VERIFY_RETURN_SCRIPT)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.verify_return_request
+
+
+_VERIFY_RETURN_FN = _load_verify_return_fn()
 
 # Single source of truth cho bảng phân quyền Tool (mức tác dụng phụ 0 -> 3)
 TOOL_PERMISSIONS: dict[str, dict[str, Any]] = {
@@ -35,6 +51,20 @@ TOOL_PERMISSIONS: dict[str, dict[str, Any]] = {
         "scope": "Đọc tồn kho và giá bán trong data/inventory.json (tối đa 10 mục/lần)",
         "requires_approval": False,
         "max_impact": "Không ghi dữ liệu; dữ liệu danh mục công khai.",
+    },
+    "siro_load_skill": {
+        "side_effect_level": 0,
+        "access": "read_only",
+        "scope": "Chỉ đọc SKILL.md và tài liệu references/ nằm trong thư mục skills/ (chặn path traversal)",
+        "requires_approval": False,
+        "max_impact": "Không ghi dữ liệu; chỉ đọc tài liệu quy trình nội bộ.",
+    },
+    "siro_run_return_verifier": {
+        "side_effect_level": 0,
+        "access": "read_only",
+        "scope": "Chạy script xác định verify_return.py kiểm hạn đổi trả, tính phí 5%/chênh lệch và xác minh ticket",
+        "requires_approval": False,
+        "max_impact": "Chỉ đọc và tính toán xác định; không sửa file dữ liệu.",
     },
     "siro_create_ticket": {
         "side_effect_level": 2,
@@ -140,6 +170,41 @@ class CreateTicketInput(BaseModel):
     phone: str | None = Field(
         default=None,
         description="Số điện thoại liên hệ của khách (tuỳ chọn, ví dụ: '0900000002').",
+    )
+
+
+class LoadSkillInput(BaseModel):
+    skill_name: str = Field(
+        ...,
+        min_length=1,
+        description="Tên skill trong <available_skills> (ví dụ: 'doi-tra-bao-hanh').",
+    )
+    resource_path: str | None = Field(
+        default=None,
+        description="Đường dẫn file tương đối trong thư mục skill (mặc định 'SKILL.md', ví dụ: 'references/return-policy.md').",
+    )
+
+
+class RunReturnVerifierInput(BaseModel):
+    order_id: str = Field(
+        ...,
+        description="Mã đơn hàng cần kiểm tra đổi trả/bảo hành (ví dụ: 'DH-2026-002').",
+    )
+    is_defect: bool = Field(
+        default=False,
+        description="true nếu lỗi kỹ thuật nhà sản xuất (hạn 15 ngày, phí 0%); false nếu đổi trả theo nhu cầu (hạn 7 ngày, phí 5%).",
+    )
+    target_sku: str | None = Field(
+        default=None,
+        description="SKU sản phẩm muốn đổi sang nếu khách đổi mẫu (ví dụ: 'KB-K8PRO').",
+    )
+    reference_date: str = Field(
+        default="2026-12-18",
+        description="Ngày đối chiếu YYYY-MM-DD (mặc định '2026-12-18').",
+    )
+    check_ticket: bool = Field(
+        default=False,
+        description="Đặt true ở bước Verification cuối để xác minh data/tickets.json có đúng 1 phiếu hợp lệ.",
     )
 
 
@@ -357,6 +422,44 @@ def siro_create_ticket(
     }
 
 
+def siro_load_skill(
+    skill_name: str,
+    resource_path: str | None = None,
+    *,
+    skills_dir: Path = DEFAULT_SKILLS_DIR,
+) -> dict[str, Any]:
+    return load_skill_content(skill_name, resource_path, skills_dir=skills_dir)
+
+
+def siro_run_return_verifier(
+    order_id: str,
+    is_defect: bool = False,
+    target_sku: str | None = None,
+    reference_date: str = "2026-12-18",
+    check_ticket: bool = False,
+    *,
+    orders_file: Path = ORDERS_FILE,
+    inventory_file: Path = INVENTORY_FILE,
+    tickets_file: Path = TICKETS_FILE,
+) -> dict[str, Any]:
+    oid = (order_id or "").strip().upper()
+    if not ORDER_ID_PATTERN.fullmatch(oid):
+        return _error(
+            "invalid_order_id",
+            f"Mã đơn '{order_id}' sai định dạng DH-YYYY-NNN (ví dụ: 'DH-2026-002').",
+        )
+    return _VERIFY_RETURN_FN(
+        order_id=oid,
+        is_defect=is_defect,
+        target_sku=target_sku,
+        reference_date=reference_date,
+        check_ticket=check_ticket,
+        orders_file=orders_file,
+        inventory_file=inventory_file,
+        tickets_file=tickets_file,
+    )
+
+
 # ---------------------------------------------------------------------------
 # 3. Tool Specs (Đủ 4 thành phần Tool Contract: Tên, Mô tả 3 ý, Schema, Ví dụ)
 # ---------------------------------------------------------------------------
@@ -404,12 +507,43 @@ TOOLS_SPEC: list[dict[str, Any]] = [
             "parameters": CreateTicketInput.model_json_schema(),
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "siro_load_skill",
+            "description": (
+                "Đọc nội dung SKILL.md hoặc tài liệu tham khảo (references/) của một Skill theo Progressive Disclosure. "
+                "Dùng khi yêu cầu khách khớp mô tả của một skill trong <available_skills> (vd đổi trả, bảo hành). "
+                "KHÔNG dùng để đọc dữ liệu đơn hàng, tồn kho hay file ngoài thư mục skills/. "
+                "Đầu ra: JSON {'ok', 'skill', 'path', 'content'}; tác dụng phụ mức 0 (chỉ đọc). "
+                "Ví dụ: {\"skill_name\": \"doi-tra-bao-hanh\"} hoặc {\"skill_name\": \"doi-tra-bao-hanh\", \"resource_path\": \"references/return-policy.md\"}."
+            ),
+            "parameters": LoadSkillInput.model_json_schema(),
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "siro_run_return_verifier",
+            "description": (
+                "Chạy script xác định verify_return.py để kiểm điều kiện đổi trả/bảo hành, tính phí mở hộp 5%, "
+                "chênh lệch đổi mẫu và xác minh DoD ticket trong data/tickets.json. "
+                "Dùng trong quy trình của skill doi-tra-bao-hanh thay cho việc tự tính nhẩm. "
+                "KHÔNG dùng để tạo phiếu (dùng siro_create_ticket) hay tra tồn kho chung (dùng siro_lookup_inventory). "
+                "Đầu ra: JSON {'ok', 'verdict', 'eligible', 'restocking_fee_vnd', 'customer_pays_vnd', 'failures'}; tác dụng phụ mức 0 (chỉ đọc). "
+                "Ví dụ: {\"order_id\": \"DH-2026-006\", \"is_defect\": false, \"target_sku\": \"KB-K8PRO\", \"check_ticket\": false}."
+            ),
+            "parameters": RunReturnVerifierInput.model_json_schema(),
+        },
+    },
 ]
 
 TOOL_HANDLERS: dict[str, Callable[..., dict[str, Any]]] = {
     "siro_lookup_order": siro_lookup_order,
     "siro_lookup_inventory": siro_lookup_inventory,
     "siro_create_ticket": siro_create_ticket,
+    "siro_load_skill": siro_load_skill,
+    "siro_run_return_verifier": siro_run_return_verifier,
 }
 
 
@@ -420,6 +554,7 @@ def execute_tool(
     orders_file: Path = ORDERS_FILE,
     inventory_file: Path = INVENTORY_FILE,
     tickets_file: Path = TICKETS_FILE,
+    skills_dir: Path = DEFAULT_SKILLS_DIR,
 ) -> dict[str, Any]:
     """Thực thi Tool trong allowlist; không bao giờ ném exception thô làm chết vòng lặp."""
     if tool_name not in TOOL_HANDLERS:
@@ -457,14 +592,33 @@ def execute_tool(
                 limit=data.limit,
                 inventory_file=inventory_file,
             )
-        data = CreateTicketInput.model_validate(parsed)
-        return siro_create_ticket(
+        if tool_name == "siro_create_ticket":
+            data = CreateTicketInput.model_validate(parsed)
+            return siro_create_ticket(
+                order_id=data.order_id,
+                issue_type=data.issue_type,
+                note=data.note,
+                idempotency_key=data.idempotency_key,
+                phone=data.phone,
+                orders_file=orders_file,
+                tickets_file=tickets_file,
+            )
+        if tool_name == "siro_load_skill":
+            data = LoadSkillInput.model_validate(parsed)
+            return siro_load_skill(
+                skill_name=data.skill_name,
+                resource_path=data.resource_path,
+                skills_dir=skills_dir,
+            )
+        data = RunReturnVerifierInput.model_validate(parsed)
+        return siro_run_return_verifier(
             order_id=data.order_id,
-            issue_type=data.issue_type,
-            note=data.note,
-            idempotency_key=data.idempotency_key,
-            phone=data.phone,
+            is_defect=data.is_defect,
+            target_sku=data.target_sku,
+            reference_date=data.reference_date,
+            check_ticket=data.check_ticket,
             orders_file=orders_file,
+            inventory_file=inventory_file,
             tickets_file=tickets_file,
         )
     except ValidationError as err:
