@@ -395,3 +395,75 @@ def test_multi_order_lookup_returns_compact_summary_and_faq_cache_saves_llm_call
     assert r2.answer == r1.answer
     assert faq_cache.hits == 1
     assert r2.trace[-1]["event"] == "faq_cache_hit"
+
+
+def test_pr_review_fixes_security_cache_isolation_and_runtime_settings(tmp_path, monkeypatch):
+    # 1. Shared FAQ cache không bao giờ lưu/dùng câu trả lời khi có Customer Memory cá nhân hóa
+    mem_store = CustomerMemoryStore(tmp_path / "mem.json")
+    mem_store.upsert_fact("KH-001", "budget", "5 triệu", source="s1", record_date="2026-12-18")
+    faq_cache = FAQResponseCache(ttl_seconds=300)
+    c_mem = FakeClient(
+        [
+            _fake_resp('{"intent": "inventory_check"}'),
+            _fake_resp("Với ngân sách 5 triệu của bạn, chọn Keychron K2 Pro nhé."),
+            _fake_resp('{"intent": "inventory_check"}'),
+            _fake_resp("SiroTech có nhiều bàn phím từ 2.490.000đ."),
+        ]
+    )
+    r_kh1 = run_helpdesk_agent(
+        "Tư vấn bàn phím",
+        client=c_mem,
+        customer_id="KH-001",
+        memory_store=mem_store,
+        response_cache=faq_cache,
+    )
+    r_guest = run_helpdesk_agent("Tư vấn bàn phím", client=c_mem, response_cache=faq_cache)
+    assert "5 triệu" in r_kh1.answer
+    assert "5 triệu" not in r_guest.answer
+    assert faq_cache.hits == 0
+
+    # 2. siro_save_memory chặn lưu mật khẩu / API key / secret
+    bad_key = siro_save_memory("password", "my-pass-123", customer_id="KH-001", memory_store=mem_store)
+    bad_val = siro_save_memory("note", "key là sk-1234567890abcdef", customer_id="KH-001", memory_store=mem_store)
+    assert bad_key["ok"] is False and bad_key["error"] == "sensitive_data_blocked"
+    assert bad_val["ok"] is False and bad_val["error"] == "sensitive_data_blocked"
+
+    # 3. REFERENCE_DATE và TOOL_CACHE_TTL_SECONDS đọc động từ env
+    monkeypatch.setenv("REFERENCE_DATE", "2027-01-15")
+    saved = siro_save_memory("os", "Linux", customer_id="KH-001", memory_store=mem_store)
+    assert saved["ok"] is True
+    assert saved["record"]["date"] == "2027-01-15"
+
+    clear_tool_cache()
+    monkeypatch.setenv("TOOL_CACHE_TTL_SECONDS", "0")
+    inv_file = tmp_path / "inv.json"
+    inv_file.write_text(
+        json.dumps([{"sku": "KB-1", "product_name": "Keychron", "category": "Bàn phím", "stock_qty": 3}]),
+        encoding="utf-8",
+    )
+    siro_lookup_inventory("Keychron", inventory_file=inv_file)
+    siro_lookup_inventory("Keychron", inventory_file=inv_file)
+    assert READ_ONLY_TOOL_CACHE.hits == 0
+
+    # 4. Final response vượt token budget bị chặn cứng + đọc MAX_TOKEN_BUDGET từ env
+    monkeypatch.setenv("MAX_TOKEN_BUDGET", "500")
+    c_budget = FakeClient([_fake_resp("Trả lời dài...", pt=400, ct=200)])
+    r_budget = run_helpdesk_agent("Xin chào", client=c_budget, classify_first=False)
+    assert r_budget.stop_reason == "token_budget_exceeded"
+
+    # 5. LLM_FAST_MODEL và timeout truyền xuống provider
+    monkeypatch.setenv("MAX_TOKEN_BUDGET", "32000")
+    monkeypatch.setenv("LLM_FAST_MODEL", "Qwen-7B-EnvFast")
+    seen_timeouts: list[float | None] = []
+    seen_models: list[str] = []
+
+    def inspect_create(**kwargs):
+        seen_models.append(kwargs.get("model", ""))
+        seen_timeouts.append(kwargs.get("timeout"))
+        return _fake_resp('{"intent": "general_support"}') if len(seen_models) == 1 else _fake_resp("Chào bạn!")
+
+    c_inspect = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=inspect_create)))
+    r_env = run_helpdesk_agent("Chào", client=c_inspect, model="Qwen-27B", timeout_seconds=15.0)
+    assert r_env.stop_reason == "completed"
+    assert seen_models == ["Qwen-7B-EnvFast", "Qwen-27B"]
+    assert all(t is not None and 0 < t <= 15.0 for t in seen_timeouts)

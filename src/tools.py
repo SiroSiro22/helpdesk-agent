@@ -31,9 +31,11 @@ from src.config import (
     ORDERS_FILE,
     SKILLS_DIR,
     TICKETS_FILE,
+    get_settings,
 )
 from src.memory import CustomerMemoryStore
 from src.schemas import TicketIssueType, TicketRecord, normalize_phone
+from src.security.pii import redact_secrets
 from src.skills import DEFAULT_SKILLS_DIR, load_skill_content
 from src.storage import atomic_write_json, file_lock
 
@@ -61,12 +63,17 @@ _VERIFY_RETURN_FN = _load_verify_return_fn()
 class ReadOnlyTTLCache:
     """Bộ đệm TTL trong tiến trình cho tool chỉ đọc, tự vô hiệu khi file nguồn đổi mtime."""
 
-    def __init__(self, ttl_seconds: float = 300.0, max_entries: int = 256) -> None:
+    def __init__(self, ttl_seconds: float | None = None, max_entries: int = 256) -> None:
         self.ttl_seconds = ttl_seconds
         self.max_entries = max_entries
         self._store: dict[str, tuple[float, int, dict[str, Any]]] = {}
         self.hits = 0
         self.misses = 0
+
+    def _effective_ttl(self) -> float:
+        if self.ttl_seconds is not None:
+            return self.ttl_seconds
+        return get_settings(load_env_file=False).tool_cache_ttl_seconds
 
     @staticmethod
     def _file_version(path: Path) -> int:
@@ -76,6 +83,9 @@ class ReadOnlyTTLCache:
             return -1
 
     def get(self, key: str, source_path: Path) -> dict[str, Any] | None:
+        if self._effective_ttl() <= 0:
+            self.misses += 1
+            return None
         entry = self._store.get(key)
         if entry is None:
             self.misses += 1
@@ -89,11 +99,14 @@ class ReadOnlyTTLCache:
         return copy.deepcopy(value)
 
     def set(self, key: str, source_path: Path, value: dict[str, Any]) -> None:
+        ttl = self._effective_ttl()
+        if ttl <= 0:
+            return
         if len(self._store) >= self.max_entries:
             oldest_key = next(iter(self._store))
             self._store.pop(oldest_key, None)
         self._store[key] = (
-            time.monotonic() + self.ttl_seconds,
+            time.monotonic() + ttl,
             self._file_version(source_path),
             copy.deepcopy(value),
         )
@@ -603,6 +616,24 @@ def siro_create_ticket(
         }
 
 
+_SENSITIVE_MEMORY_KEY_TOKENS = (
+    "password",
+    "passwd",
+    "mat_khau",
+    "secret",
+    "token",
+    "api_key",
+    "apikey",
+    "pin",
+    "otp",
+    "cvv",
+    "credit_card",
+    "card_number",
+    "cccd",
+    "cmnd",
+)
+
+
 def siro_save_memory(
     key: str,
     value: str,
@@ -613,7 +644,7 @@ def siro_save_memory(
     record_date: str | None = None,
     memory_store: CustomerMemoryStore | None = None,
 ) -> dict[str, Any]:
-    """Lưu fact/sở thích bền vững cho đúng khách hàng hiện tại (mức tác dụng phụ 1)."""
+    """Lưu fact/sở thích bền vững cho đúng khách hàng hiện tại (mức tác dụng phụ 1, chặn secret)."""
     if not customer_id or not customer_id.strip():
         return _error(
             "missing_customer_id",
@@ -628,6 +659,12 @@ def siro_save_memory(
             "Cần truyền key (tối thiểu 2 ký tự, vd: 'contact_preference') và value không rỗng.",
         )
 
+    if any(tok in clean_key for tok in _SENSITIVE_MEMORY_KEY_TOKENS) or redact_secrets(clean_val) != clean_val:
+        return _error(
+            "sensitive_data_blocked",
+            "Không được lưu mật khẩu, API key, token, mã PIN/OTP hoặc thông tin bảo mật nhạy cảm vào Customer Memory.",
+        )
+
     if not durable:
         return {
             "ok": True,
@@ -636,12 +673,13 @@ def siro_save_memory(
         }
 
     store = memory_store or CustomerMemoryStore()
+    effective_date = record_date or get_settings(load_env_file=False).reference_date
     rec = store.upsert_fact(
         customer_id,
         clean_key,
         clean_val,
         source=session_id,
-        record_date=record_date or DEFAULT_REFERENCE_DATE,
+        record_date=effective_date,
         durable=True,
     )
     return {
