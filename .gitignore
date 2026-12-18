@@ -15,6 +15,7 @@ __pycache__/
 *.db
 *.sqlite3
 data/runtime/
+runs/audit.jsonl
 
 # OS & IDE
 .DS_Store

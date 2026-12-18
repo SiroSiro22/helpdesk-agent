@@ -479,9 +479,10 @@ def siro_lookup_inventory(
         "ok": True,
         "count": len(sliced),
         "total_matched": len(matched),
+        "catalog_size": len(inventory),
         "truncated": len(matched) > len(sliced),
         "items": sliced,
-        "message": f"Tìm thấy {len(matched)} sản phẩm (hiển thị {len(sliced)}).",
+        "message": f"Tìm thấy {len(matched)}/{len(inventory)} sản phẩm toàn kho (hiển thị {len(sliced)}).",
     }
     if use_cache:
         READ_ONLY_TOOL_CACHE.set(cache_key, inventory_file, result)

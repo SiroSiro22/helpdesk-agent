@@ -36,7 +36,9 @@ CORE_RULES = (
     "hãy gọi siro_save_memory sau khi đã xác định được khách hàng.\n"
     "5. TUYỆT ĐỐI không tự ý hoàn tiền (hoàn tiền là thao tác mức 3 cần quản lý phê duyệt).\n"
     "6. Chỉ trả lời dựa trên dữ liệu Tool và Customer Memory cung cấp, không tự bịa số liệu.\n"
-    "7. Nếu gặp lỗi từ Tool, hãy đọc trường 'hint' để tự sửa tham số; nếu không thể xử lý, báo rõ cho khách.\n\n"
+    "7. Nếu gặp lỗi từ Tool, hãy đọc trường 'hint' để tự sửa tham số; nếu không thể xử lý, báo rõ cho khách.\n"
+    "8. Khi siro_lookup_inventory đã trả về kết quả khớp (hoặc đã thử tối đa 2 từ khóa mà không có thêm sản phẩm mới), "
+    "hãy trả lời khách ngay dựa trên dữ liệu hiện có; KHÔNG gọi tìm lặp với từ đồng nghĩa.\n\n"
     f"{BRAND_VOICE_GUIDELINES}"
 )
 
