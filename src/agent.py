@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import time
 import uuid
@@ -106,16 +107,29 @@ def _chat_completion_with_retry(
     *,
     max_api_retries: int = 2,
     base_delay: float = 0.5,
+    deadline: float | None = None,
     **kwargs: Any,
 ) -> Any:
-    """Gọi chat.completions.create kèm retry/exponential backoff cho lỗi mạng hoặc 5xx/429 tạm thời."""
+    """Gọi chat.completions.create kèm retry/exponential backoff và giới hạn timeout theo deadline."""
     for attempt in range(max_api_retries + 1):
+        call_kwargs = dict(kwargs)
+        if deadline is not None:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("Vượt quá thời gian xử lý tối đa.")
+            call_kwargs["timeout"] = max(0.1, remaining)
         try:
-            return client.chat.completions.create(**kwargs)
+            return client.chat.completions.create(**call_kwargs)
         except _TRANSIENT_API_ERRORS:
             if attempt == max_api_retries:
                 raise
-            time.sleep(base_delay * (2**attempt))
+            delay = base_delay * (2**attempt)
+            if deadline is not None:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError("Vượt quá thời gian xử lý tối đa.")
+                delay = min(delay, remaining)
+            time.sleep(delay)
 
 
 def fast_classify_intent(user_text: str) -> IntentClassification | None:
@@ -153,6 +167,7 @@ def classify_intent(
     client: OpenAI,
     model: str = DEFAULT_MODEL,
     max_retries: int = 2,
+    deadline: float | None = None,
 ) -> IntentClassification:
     """Tính năng #1: Phân loại ý định & trích xuất order_id/phone qua Pydantic, retry tối đa 2 lần."""
     schema_json = json.dumps(
@@ -169,7 +184,9 @@ def classify_intent(
     ]
 
     for attempt in range(max_retries + 1):
-        resp = _chat_completion_with_retry(client, model=model, messages=messages, temperature=0)
+        resp = _chat_completion_with_retry(
+            client, model=model, messages=messages, temperature=0, deadline=deadline
+        )
         raw = _strip_code_fence(resp.choices[0].message.content or "")
         try:
             return IntentClassification.model_validate_json(raw)
@@ -377,8 +394,8 @@ def run_helpdesk_agent(
     conversation_history: list[dict[str, Any]] | None = None,
     max_steps: int = 6,
     max_tool_calls: int = 10,
-    max_token_budget: int = 32_000,
-    timeout_seconds: float = 60.0,
+    max_token_budget: int | None = None,
+    timeout_seconds: float | None = None,
     max_same_action: int = 2,
     max_same_observation: int = 2,
     classify_first: bool = True,
@@ -392,16 +409,21 @@ def run_helpdesk_agent(
     response_cache: FAQResponseCache | None = None,
 ) -> AgentRunResult:
     settings = get_settings(load_env_file=False)
+    env_fast_model = (os.getenv("LLM_FAST_MODEL") or "").strip()
     if client is None:
         client, resolved_model = get_llm_client()
         model = model or resolved_model
         classifier_model = fast_model or settings.fast_model or model
     else:
         model = model or DEFAULT_MODEL
-        classifier_model = fast_model or model
+        classifier_model = fast_model or env_fast_model or model
+
+    effective_token_budget = max_token_budget if max_token_budget is not None else settings.max_token_budget
+    effective_timeout = timeout_seconds if timeout_seconds is not None else settings.run_timeout_seconds
 
     run_id = uuid.uuid4().hex[:12]
     t_start = time.monotonic()
+    deadline = t_start + effective_timeout
     audit = AuditLogger(
         run_id=run_id,
         session_id=session_id,
@@ -418,6 +440,9 @@ def run_helpdesk_agent(
     mem_sig = last_injected_memory_sig
     resolved_cid = customer_id.strip().upper() if customer_id and customer_id.strip() else None
 
+    has_prior_user_turns = bool(
+        conversation_history and any(m.get("role") == "user" for m in conversation_history)
+    )
     history_limit = max_history_turns if max_history_turns is not None else settings.max_history_turns
     if conversation_history:
         messages = compact_history(list(conversation_history), max_history_turns=history_limit)
@@ -460,9 +485,13 @@ def run_helpdesk_agent(
         else:
             try:
                 classification = classify_intent(
-                    user_query, client=client, model=classifier_model, max_retries=2
+                    user_query, client=client, model=classifier_model, max_retries=2, deadline=deadline
                 )
                 audit.record("intent_classified", step=0, model=classifier_model, data=classification.model_dump())
+            except (TimeoutError, APITimeoutError):
+                reason = f"Vượt quá thời gian xử lý tối đa ({effective_timeout}s) ở bước phân loại ý định."
+                audit.record("timeout_exceeded", step=0, detail=reason)
+                return finalize(f"[HẾT THỜI GIAN] {reason} Chuyển nhân viên hỗ trợ.", "timeout_exceeded", 0)
             except ValidationError as err:
                 audit.record("intent_classification_failed", step=0, error=str(err))
                 return finalize(
@@ -499,13 +528,17 @@ def run_helpdesk_agent(
         user_parts.append(f"[Intent]: {classification.model_dump_json(exclude_none=True)}")
     messages.append({"role": "user", "content": "\n\n".join(user_parts)})
 
-    # Kiểm tra FAQ / Public Response Cache (trả ngay 0 LLM call cho câu hỏi chính sách/tồn kho lặp lại)
-    if (
+    # Chỉ dùng FAQ/Public Response Cache khi hoàn toàn không có ngữ cảnh cá nhân (tránh rò rỉ Memory giữa phiên)
+    can_use_shared_cache = (
         response_cache is not None
         and classification is not None
         and not classification.order_id
         and not classification.phone
-    ):
+        and not memory_block
+        and not recalled_memory
+        and not has_prior_user_turns
+    )
+    if can_use_shared_cache and response_cache is not None and classification is not None:
         cached_ans = response_cache.get(classification.intent, user_query)
         if cached_ans is not None:
             messages.append({"role": "assistant", "content": cached_ans})
@@ -529,18 +562,25 @@ def run_helpdesk_agent(
     )
 
     for step in range(1, max_steps + 1):
-        if time.monotonic() - t_start > timeout_seconds:
-            reason = f"Vượt quá thời gian xử lý tối đa ({timeout_seconds}s)."
+        if time.monotonic() > deadline:
+            reason = f"Vượt quá thời gian xử lý tối đa ({effective_timeout}s)."
             audit.record("timeout_exceeded", step=step, detail=reason)
             return finalize(f"[HẾT THỜI GIAN] {reason} Chuyển nhân viên hỗ trợ.", "timeout_exceeded", step - 1)
 
-        resp = _chat_completion_with_retry(
-            client,
-            model=model,
-            messages=messages,
-            tools=TOOLS_SPEC,
-            temperature=0,
-        )
+        try:
+            resp = _chat_completion_with_retry(
+                client,
+                model=model,
+                messages=messages,
+                tools=TOOLS_SPEC,
+                temperature=0,
+                deadline=deadline,
+            )
+        except (TimeoutError, APITimeoutError):
+            reason = f"Vượt quá thời gian xử lý tối đa ({effective_timeout}s)."
+            audit.record("timeout_exceeded", step=step, detail=reason)
+            return finalize(f"[HẾT THỜI GIAN] {reason} Chuyển nhân viên hỗ trợ.", "timeout_exceeded", step - 1)
+
         choice = resp.choices[0]
         msg = choice.message
         usage = getattr(resp, "usage", None)
@@ -551,8 +591,8 @@ def run_helpdesk_agent(
 
         messages.append(_assistant_to_dict(msg))
 
-        if (prompt_tokens + completion_tokens) > max_token_budget and msg.tool_calls:
-            reason = f"Vượt ngân sách token ({prompt_tokens + completion_tokens}/{max_token_budget})."
+        if (prompt_tokens + completion_tokens) > effective_token_budget:
+            reason = f"Vượt ngân sách token ({prompt_tokens + completion_tokens}/{effective_token_budget})."
             audit.record("token_budget_exceeded", step=step, detail=reason)
             return finalize(f"[HẾT NGÂN SÁCH TOKEN] {reason} Chuyển nhân viên hỗ trợ.", "token_budget_exceeded", step)
 
@@ -561,10 +601,9 @@ def run_helpdesk_agent(
             final_text = (msg.content or "").strip()
             if (
                 stop_reason == "completed"
+                and can_use_shared_cache
                 and response_cache is not None
                 and classification is not None
-                and not classification.order_id
-                and not classification.phone
             ):
                 response_cache.set(classification.intent, user_query, final_text)
             audit.record(
@@ -576,6 +615,11 @@ def run_helpdesk_agent(
             return finalize(final_text, stop_reason, step)
 
         for call in msg.tool_calls:
+            if time.monotonic() > deadline:
+                reason = f"Vượt quá thời gian xử lý tối đa ({effective_timeout}s) trước khi gọi tool."
+                audit.record("timeout_exceeded", step=step, detail=reason)
+                return finalize(f"[HẾT THỜI GIAN] {reason} Chuyển nhân viên hỗ trợ.", "timeout_exceeded", step)
+
             tool_calls_used += 1
             if tool_calls_used > max_tool_calls:
                 tool_calls_used -= 1
@@ -730,8 +774,8 @@ class HelpdeskSession:
         *,
         max_steps: int = 6,
         max_tool_calls: int = 10,
-        max_token_budget: int = 32_000,
-        timeout_seconds: float = 60.0,
+        max_token_budget: int | None = None,
+        timeout_seconds: float | None = None,
         classify_first: bool = True,
     ) -> AgentRunResult:
         # Người dùng hoạt động lại -> reset bộ đếm Keep-Warm ping và kiểm tra ổn định Prefix Cache

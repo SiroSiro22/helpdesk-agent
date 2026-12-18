@@ -9,6 +9,7 @@ from typing import Any
 
 from src.config import get_settings
 from src.security.pii import redact_pii
+from src.storage import file_lock
 
 
 def write_trace_jsonl(
@@ -17,14 +18,14 @@ def write_trace_jsonl(
     *,
     log_content: bool | None = None,
 ) -> None:
-    """Ghi danh sách span vào file JSONL, tự động che secret (luôn luôn) và PII (khi log_content=False)."""
+    """Ghi danh sách span vào file JSONL an toàn đa tiến trình, tự động che secret và PII."""
     if log_content is None:
         log_content = get_settings(load_env_file=False).trace_log_content
     trace_path.parent.mkdir(parents=True, exist_ok=True)
-    with trace_path.open("a", encoding="utf-8") as fh:
-        for span in spans:
-            safe_span = redact_pii(span, log_content=log_content)
-            fh.write(json.dumps(safe_span, ensure_ascii=False) + "\n")
+    lines = [json.dumps(redact_pii(span, log_content=log_content), ensure_ascii=False) + "\n" for span in spans]
+    with file_lock(trace_path):
+        with trace_path.open("a", encoding="utf-8") as fh:
+            fh.writelines(lines)
 
 
 class AuditLogger:

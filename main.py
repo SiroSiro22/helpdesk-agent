@@ -14,7 +14,7 @@ from pathlib import Path
 
 from src.agent import SYSTEM_PROMPT, HelpdeskSession, get_llm_client
 from src.cache_manager import FAQResponseCache
-from src.config import DEFAULT_AUDIT_LOG_FILE, SESSIONS_DB_FILE, WELCOME_GREETING
+from src.config import SESSIONS_DB_FILE, WELCOME_GREETING, get_settings
 from src.memory import CustomerMemoryStore
 from src.session_store import SessionStore, StoredSession
 
@@ -39,6 +39,7 @@ def _restore_helpdesk_session(
     memory_store: CustomerMemoryStore,
     client,
     model: str,
+    fast_model: str,
     audit_file: Path,
     response_cache: FAQResponseCache | None = None,
 ) -> HelpdeskSession:
@@ -48,6 +49,7 @@ def _restore_helpdesk_session(
         memory_store=memory_store,
         client=client,
         model=model,
+        fast_model=fast_model,
         trace_file=audit_file,
         response_cache=response_cache,
     )
@@ -72,8 +74,8 @@ def main() -> int:
     parser.add_argument("--customer", default=None, help="Gắn sẵn customer_id (vd: KH-001)")
     parser.add_argument(
         "--audit-file",
-        default=str(DEFAULT_AUDIT_LOG_FILE),
-        help=f"Đường dẫn file audit log JSONL (mặc định: {DEFAULT_AUDIT_LOG_FILE})",
+        default=None,
+        help="Đường dẫn file audit log JSONL (mặc định đọc AUDIT_LOG_FILE trong .env hoặc runs/audit.jsonl)",
     )
     parser.add_argument(
         "--sessions-db",
@@ -89,10 +91,12 @@ def main() -> int:
         print("Hãy mở file .env và điền FITAI_API_KEY trước khi chạy.", file=sys.stderr)
         return 1
 
+    settings = get_settings(load_env_file=False)
+    fast_model = settings.fast_model
     memory_store = CustomerMemoryStore()
     session_store = SessionStore(args.sessions_db)
     faq_cache = FAQResponseCache()
-    audit_file = Path(args.audit_file)
+    audit_file = Path(args.audit_file) if args.audit_file else settings.default_audit_log_file
 
     stored: StoredSession | None = session_store.get_session(args.session) if args.session else None
     if stored is None:
@@ -107,6 +111,7 @@ def main() -> int:
         memory_store=memory_store,
         client=client,
         model=model,
+        fast_model=fast_model,
         audit_file=audit_file,
         response_cache=faq_cache,
     )
@@ -172,6 +177,7 @@ def main() -> int:
                 memory_store=memory_store,
                 client=client,
                 model=model,
+                fast_model=fast_model,
                 audit_file=audit_file,
                 response_cache=faq_cache,
             )
@@ -195,6 +201,7 @@ def main() -> int:
                 memory_store=memory_store,
                 client=client,
                 model=model,
+                fast_model=fast_model,
                 audit_file=audit_file,
                 response_cache=faq_cache,
             )
@@ -225,7 +232,9 @@ def main() -> int:
                     memory_store=memory_store,
                     client=client,
                     model=model,
+                    fast_model=fast_model,
                     audit_file=audit_file,
+                    response_cache=faq_cache,
                 )
                 print(f"[Phiên mới tự động] id={session.session_id}")
             continue
