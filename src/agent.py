@@ -32,6 +32,7 @@ from src.config import (
     DEFAULT_AUDIT_LOG_FILE,
     DEFAULT_BASE_URL,
     DEFAULT_MODEL,
+    HANDOFFS_FILE,
     INTENT_CLASSIFIER_SYSTEM_TEMPLATE,
     INVENTORY_FILE,
     ORDERS_FILE,
@@ -39,9 +40,13 @@ from src.config import (
     build_system_prompt,
     get_settings,
 )
+from src.handoff import create_handoff, format_handoff_message, is_explicit_handoff_request
+from src.mcp_service import MCPToolExecutor
 from src.memory import CustomerMemoryStore, relevant_keys_for_intent
 from src.observability.audit_log import AuditLogger, write_trace_jsonl
 from src.schemas import IntentClassification
+from src.security.injection_guard import BLOCKED_INJECTION_REPLY, check_prompt_injection
+from src.security.reviewer import review_answer
 from src.tools import (
     TOOLS_SPEC,
     LocalToolExecutor,
@@ -321,6 +326,7 @@ class AgentRunResult:
     cached_tokens: int = 0
     completion_tokens: int = 0
     total_tokens: int = 0
+    handoff: dict[str, Any] | None = None
     trace: list[dict[str, Any]] = field(default_factory=list)
     messages: list[dict[str, Any]] = field(default_factory=list)
 
@@ -384,9 +390,13 @@ def run_helpdesk_agent(
     classify_first: bool = True,
     use_fast_regex_classifier: bool | None = None,
     max_history_turns: int | None = None,
+    enable_injection_guard: bool = True,
+    enable_reviewer: bool = True,
+    use_mcp: bool | None = None,
     orders_file: Path = ORDERS_FILE,
     inventory_file: Path = INVENTORY_FILE,
     tickets_file: Path = TICKETS_FILE,
+    handoffs_file: Path = HANDOFFS_FILE,
     trace_file: Path | None = None,
     tool_executor: ToolExecutor | None = None,
     response_cache: FAQResponseCache | None = None,
@@ -426,7 +436,13 @@ def run_helpdesk_agent(
     else:
         messages = [{"role": "system", "content": SYSTEM_PROMPT}]
 
-    def finalize(answer: str, stop_reason: str, steps_used: int) -> AgentRunResult:
+    def finalize(
+        answer: str,
+        stop_reason: str,
+        steps_used: int,
+        *,
+        handoff_record: dict[str, Any] | None = None,
+    ) -> AgentRunResult:
         audit.flush()
         return AgentRunResult(
             run_id=run_id,
@@ -443,9 +459,35 @@ def run_helpdesk_agent(
             cached_tokens=cached_tokens,
             completion_tokens=completion_tokens,
             total_tokens=prompt_tokens + completion_tokens,
+            handoff=handoff_record,
             trace=audit.spans,
             messages=messages,
         )
+
+    # Bước -1 (#8): Chặn Prompt Injection ngay đầu vào (0 LLM call, ghi audit log)
+    if enable_injection_guard:
+        inj = check_prompt_injection(user_query)
+        if inj.blocked:
+            audit.record(
+                "prompt_injection_blocked",
+                step=0,
+                category=inj.category,
+                rules=list(inj.matched_rules),
+                reason=inj.reason,
+            )
+            return finalize(BLOCKED_INJECTION_REPLY, "blocked_injection", 0)
+
+    # Bước -0.5 (#10): Khách hàng chủ động yêu cầu gặp nhân viên thật -> tạo phiếu Handoff
+    if is_explicit_handoff_request(user_query):
+        ho = create_handoff(
+            session_id=session_id or f"run-{run_id}",
+            customer_id=resolved_cid,
+            reason="Khách hàng chủ động yêu cầu kết nối nhân viên hỗ trợ thật",
+            user_query=user_query,
+            handoffs_file=handoffs_file,
+        )
+        audit.record("handoff_created", step=0, handoff_id=ho["handoff_id"], reason=ho["reason"])
+        return finalize(format_handoff_message(ho), "escalated_handoff", 0, handoff_record=ho)
 
     if classify_first:
         regex_enabled = (
@@ -499,13 +541,20 @@ def run_helpdesk_agent(
         user_parts.append(f"[Intent]: {classification.model_dump_json(exclude_none=True)}")
     messages.append({"role": "user", "content": "\n\n".join(user_parts)})
 
-    # Kiểm tra FAQ / Public Response Cache (trả ngay 0 LLM call cho câu hỏi chính sách/tồn kho lặp lại)
-    if (
+    has_prior_user_turns = bool(
+        conversation_history and any(m.get("role") == "user" for m in conversation_history)
+    )
+    # Kiểm tra FAQ / Public Response Cache (chỉ dùng khi không có ngữ cảnh cá nhân)
+    can_use_shared_cache = (
         response_cache is not None
         and classification is not None
         and not classification.order_id
         and not classification.phone
-    ):
+        and not memory_block
+        and not recalled_memory
+        and not has_prior_user_turns
+    )
+    if can_use_shared_cache and response_cache is not None and classification is not None:
         cached_ans = response_cache.get(classification.intent, user_query)
         if cached_ans is not None:
             messages.append({"role": "assistant", "content": cached_ans})
@@ -513,20 +562,35 @@ def run_helpdesk_agent(
             return finalize(cached_ans, "completed", 0)
 
     allowed_cid = resolved_cid if (enforce_customer_isolation and (was_bound or resolved_cid)) else None
-    executor: ToolExecutor = tool_executor or LocalToolExecutor(
-        orders_file=orders_file,
-        inventory_file=inventory_file,
-        tickets_file=tickets_file,
-        memory_store=memory_store,
-        customer_id=resolved_cid,
-        allowed_customer_id=allowed_cid,
-        session_id=session_id or f"run-{run_id}",
-    )
+    effective_use_mcp = use_mcp if use_mcp is not None else settings.use_mcp
+    if tool_executor is not None:
+        executor: ToolExecutor = tool_executor
+    elif effective_use_mcp:
+        executor = MCPToolExecutor(
+            orders_file=orders_file,
+            inventory_file=inventory_file,
+            tickets_file=tickets_file,
+            memory_store=memory_store,
+            customer_id=resolved_cid,
+            allowed_customer_id=allowed_cid,
+            session_id=session_id or f"run-{run_id}",
+        )
+    else:
+        executor = LocalToolExecutor(
+            orders_file=orders_file,
+            inventory_file=inventory_file,
+            tickets_file=tickets_file,
+            memory_store=memory_store,
+            customer_id=resolved_cid,
+            allowed_customer_id=allowed_cid,
+            session_id=session_id or f"run-{run_id}",
+        )
 
     detector = LoopDetector(
         max_same_action=max_same_action,
         max_same_observation=max_same_observation,
     )
+    reviewer_retries = 0
 
     for step in range(1, max_steps + 1):
         if time.monotonic() - t_start > timeout_seconds:
@@ -559,12 +623,39 @@ def run_helpdesk_agent(
         if not msg.tool_calls:
             stop_reason = "truncated_max_tokens" if choice.finish_reason == "length" else "completed"
             final_text = (msg.content or "").strip()
+
+            # Bước Reviewer/Verifier (#10): chặn câu trả lời sai chính sách trước khi gửi khách
+            if stop_reason == "completed" and enable_reviewer:
+                tool_spans = [s for s in audit.spans if s.get("event") == "tool_call"]
+                rev = review_answer(final_text, tool_spans=tool_spans, user_query=user_query)
+                if not rev.approved:
+                    audit.record(
+                        "reviewer_blocked",
+                        step=step,
+                        violations=list(rev.violations),
+                        feedback=rev.feedback,
+                    )
+                    if reviewer_retries < 1 and step < max_steps:
+                        reviewer_retries += 1
+                        messages.append({"role": "user", "content": f"[Reviewer]: {rev.feedback}"})
+                        continue
+                    ho = create_handoff(
+                        session_id=session_id or f"run-{run_id}",
+                        customer_id=resolved_cid,
+                        reason=f"Reviewer chặn câu trả lời vi phạm chính sách ({', '.join(rev.violations)})",
+                        user_query=user_query,
+                        context_summary=final_text[:300],
+                        violations=list(rev.violations),
+                        handoffs_file=handoffs_file,
+                    )
+                    audit.record("handoff_created", step=step, handoff_id=ho["handoff_id"], reason=ho["reason"])
+                    return finalize(format_handoff_message(ho), "escalated_handoff", step, handoff_record=ho)
+
             if (
                 stop_reason == "completed"
+                and can_use_shared_cache
                 and response_cache is not None
                 and classification is not None
-                and not classification.order_id
-                and not classification.phone
             ):
                 response_cache.set(classification.intent, user_query, final_text)
             audit.record(
@@ -655,9 +746,11 @@ class HelpdeskSession:
         orders_file: Path = ORDERS_FILE,
         inventory_file: Path = INVENTORY_FILE,
         tickets_file: Path = TICKETS_FILE,
+        handoffs_file: Path = HANDOFFS_FILE,
         trace_file: Path | None = None,
         auto_audit_log: bool = False,
         enforce_customer_isolation: bool = True,
+        use_mcp: bool | None = None,
         tool_executor: ToolExecutor | None = None,
         response_cache: FAQResponseCache | None = None,
     ) -> None:
@@ -670,8 +763,10 @@ class HelpdeskSession:
         self.orders_file = orders_file
         self.inventory_file = inventory_file
         self.tickets_file = tickets_file
+        self.handoffs_file = handoffs_file
         self.trace_file = trace_file or (DEFAULT_AUDIT_LOG_FILE if auto_audit_log else None)
         self.enforce_customer_isolation = enforce_customer_isolation
+        self.use_mcp = use_mcp
         self.tool_executor = tool_executor
         self.response_cache = response_cache
         self.history: list[dict[str, Any]] = [{"role": "system", "content": SYSTEM_PROMPT}]
@@ -756,7 +851,9 @@ class HelpdeskSession:
             orders_file=self.orders_file,
             inventory_file=self.inventory_file,
             tickets_file=self.tickets_file,
+            handoffs_file=self.handoffs_file,
             trace_file=self.trace_file,
+            use_mcp=self.use_mcp,
             tool_executor=self.tool_executor,
             response_cache=self.response_cache,
         )

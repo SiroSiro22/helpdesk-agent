@@ -48,6 +48,7 @@ class Settings:
     run_timeout_seconds: float
     max_history_turns: int
     use_fast_regex_classifier: bool
+    use_mcp: bool
 
 
 def get_settings(*, load_env_file: bool = True) -> Settings:
@@ -68,6 +69,7 @@ def get_settings(*, load_env_file: bool = True) -> Settings:
     run_timeout = float(os.getenv("RUN_TIMEOUT_SECONDS", "60"))
     max_history_turns = int(os.getenv("MAX_HISTORY_TURNS", "12"))
     use_fast_regex_classifier = _parse_bool(os.getenv("USE_FAST_REGEX_CLASSIFIER"), default=False)
+    use_mcp = _parse_bool(os.getenv("MCP_ENABLED"), default=False)
 
     return Settings(
         api_key=api_key,
@@ -82,4 +84,5 @@ def get_settings(*, load_env_file: bool = True) -> Settings:
         run_timeout_seconds=run_timeout,
         max_history_turns=max_history_turns,
         use_fast_regex_classifier=use_fast_regex_classifier,
+        use_mcp=use_mcp,
     )

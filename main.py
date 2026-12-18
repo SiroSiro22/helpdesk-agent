@@ -14,7 +14,7 @@ from pathlib import Path
 
 from src.agent import SYSTEM_PROMPT, HelpdeskSession, get_llm_client
 from src.cache_manager import FAQResponseCache
-from src.config import DEFAULT_AUDIT_LOG_FILE, SESSIONS_DB_FILE, WELCOME_GREETING
+from src.config import DEFAULT_AUDIT_LOG_FILE, SESSIONS_DB_FILE, WELCOME_GREETING, get_settings
 from src.memory import CustomerMemoryStore
 from src.session_store import SessionStore, StoredSession
 
@@ -41,6 +41,7 @@ def _restore_helpdesk_session(
     model: str,
     audit_file: Path,
     response_cache: FAQResponseCache | None = None,
+    use_mcp: bool = False,
 ) -> HelpdeskSession:
     session = HelpdeskSession(
         session_id=stored.session_id,
@@ -50,6 +51,7 @@ def _restore_helpdesk_session(
         model=model,
         trace_file=audit_file,
         response_cache=response_cache,
+        use_mcp=use_mcp,
     )
     if stored.history:
         session.history = list(stored.history)
@@ -80,6 +82,11 @@ def main() -> int:
         default=str(SESSIONS_DB_FILE),
         help=f"Đường dẫn SQLite lưu phiên (mặc định: {SESSIONS_DB_FILE})",
     )
+    parser.add_argument(
+        "--mcp",
+        action="store_true",
+        help="Gọi API đơn hàng/tồn kho/ticket qua MCP Server (#9) thay cho import trực tiếp",
+    )
     args = parser.parse_args()
 
     try:
@@ -89,6 +96,8 @@ def main() -> int:
         print("Hãy mở file .env và điền FITAI_API_KEY trước khi chạy.", file=sys.stderr)
         return 1
 
+    settings = get_settings(load_env_file=False)
+    use_mcp = args.mcp or settings.use_mcp
     memory_store = CustomerMemoryStore()
     session_store = SessionStore(args.sessions_db)
     faq_cache = FAQResponseCache()
@@ -109,6 +118,7 @@ def main() -> int:
         model=model,
         audit_file=audit_file,
         response_cache=faq_cache,
+        use_mcp=use_mcp,
     )
 
     label = f"{session.session_id}" + (f" ({active_name})" if active_name else "")
@@ -174,6 +184,7 @@ def main() -> int:
                 model=model,
                 audit_file=audit_file,
                 response_cache=faq_cache,
+                use_mcp=use_mcp,
             )
             name_info = f" | name={active_name}" if active_name else ""
             print(f"[Phiên mới] id={session.session_id}{name_info} (đã nạp lại Memory từ đĩa)")
@@ -197,6 +208,7 @@ def main() -> int:
                 model=model,
                 audit_file=audit_file,
                 response_cache=faq_cache,
+                use_mcp=use_mcp,
             )
             turns = sum(1 for m in session.history if m.get("role") == "user")
             name_info = f" ({active_name})" if active_name else ""
@@ -226,6 +238,8 @@ def main() -> int:
                     client=client,
                     model=model,
                     audit_file=audit_file,
+                    response_cache=faq_cache,
+                    use_mcp=use_mcp,
                 )
                 print(f"[Phiên mới tự động] id={session.session_id}")
             continue
