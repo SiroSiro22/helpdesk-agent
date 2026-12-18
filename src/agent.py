@@ -1,60 +1,67 @@
-"""Core Helpdesk Agent (Chặng 1: Tính năng #1, #2, #3, #4)."""
+"""Core Helpdesk Agent (Chặng 1 + Nâng cấp nền tảng tối ưu token, bảo mật phiên & audit log)."""
 
 from __future__ import annotations
 
+import hashlib
 import json
-import os
+import re
 import time
 import uuid
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from dotenv import load_dotenv
-from openai import OpenAI
+from openai import (
+    APIConnectionError,
+    APITimeoutError,
+    InternalServerError,
+    OpenAI,
+    RateLimitError,
+)
 from pydantic import ValidationError
 
 from src.cache_manager import (
     CacheTelemetry,
+    FAQResponseCache,
     KeepWarmDecision,
     KeepWarmManager,
     compute_prefix_hash,
     extract_cached_tokens,
 )
-from src.memory import CustomerMemoryStore
-from src.schemas import IntentClassification
-from src.skills import DEFAULT_SKILLS_DIR, discover_skills, render_skill_catalog
-from src.tools import (
+from src.config import (
+    DEFAULT_AUDIT_LOG_FILE,
+    DEFAULT_BASE_URL,
+    DEFAULT_MODEL,
+    INTENT_CLASSIFIER_SYSTEM_TEMPLATE,
     INVENTORY_FILE,
     ORDERS_FILE,
     TICKETS_FILE,
-    TOOL_HANDLERS,
+    build_system_prompt,
+    get_settings,
+)
+from src.memory import CustomerMemoryStore, relevant_keys_for_intent
+from src.observability.audit_log import AuditLogger, write_trace_jsonl
+from src.schemas import IntentClassification
+from src.tools import (
     TOOLS_SPEC,
-    execute_tool,
+    LocalToolExecutor,
+    ToolExecutor,
 )
 
-DEFAULT_BASE_URL = "https://api-fit.hcmus.edu.vn/v1"
-DEFAULT_MODEL = "Qwen-27B"
-
-
-def build_system_prompt(skills_dir: Path = DEFAULT_SKILLS_DIR) -> str:
-    """Dựng SYSTEM_PROMPT tĩnh kèm <available_skills> (Mức 1 Discovery) — bất biến để giữ Prefix Cache."""
-    catalog = render_skill_catalog(discover_skills(skills_dir))
-    return (
-        "Bạn là trợ lý CSKH của cửa hàng thiết bị công nghệ hư cấu SiroTech. "
-        "Nguyên tắc bắt buộc:\n"
-        "1. Luôn dùng siro_lookup_order khi tra đơn hàng và siro_lookup_inventory khi tra tồn kho/giá.\n"
-        "2. Nếu yêu cầu của khách khớp một Skill trong <available_skills>, hãy gọi siro_load_skill(skill_name) "
-        "để đọc quy trình trước khi hành động và tuân thủ bước Verification bằng script xác định.\n"
-        "3. Chỉ gọi siro_create_ticket SAU KHI đã kiểm tra đơn tồn tại và có đủ lý do rõ ràng từ khách; "
-        "luôn truyền idempotency_key ổn định để chống tạo trùng.\n"
-        "4. TUYỆT ĐỐI không tự ý hoàn tiền (hoàn tiền là thao tác mức 3 cần quản lý phê duyệt).\n"
-        "5. Chỉ trả lời dựa trên dữ liệu Tool và Customer Memory cung cấp, không tự bịa số liệu.\n"
-        "6. Nếu gặp lỗi từ Tool, hãy đọc trường 'hint' để tự sửa tham số; nếu không thể xử lý, báo rõ cho khách.\n"
-        "7. Trả lời ngắn gọn, lịch sự, rõ ràng bằng tiếng Việt.\n\n"
-        f"{catalog}"
-    )
+# Các stop_reason chuẩn (gồm cả trạng thái chuẩn bị cho Chặng 2: #7, #8, #10)
+STOP_REASONS = (
+    "completed",
+    "truncated_max_tokens",
+    "step_budget_exceeded",
+    "tool_budget_exceeded",
+    "token_budget_exceeded",
+    "timeout_exceeded",
+    "loop_detected",
+    "intent_schema_error",
+    "blocked_injection",
+    "awaiting_approval",
+    "escalated_handoff",
+)
 
 
 # Giữ SYSTEM_PROMPT hoàn toàn bất biến trong suốt phiên để tối ưu Prompt Caching (KV Cache Hit)
@@ -62,13 +69,10 @@ SYSTEM_PROMPT = build_system_prompt()
 
 
 def get_llm_client() -> tuple[OpenAI, str]:
-    load_dotenv()
-    api_key = os.getenv("FITAI_API_KEY") or os.getenv("OPENAI_API_KEY")
-    if not api_key:
+    settings = get_settings()
+    if not settings.api_key:
         raise ValueError("Chưa cấu hình FITAI_API_KEY (hoặc OPENAI_API_KEY) trong file .env")
-    base_url = os.getenv("LLM_BASE_URL") or os.getenv("OPENAI_BASE_URL") or DEFAULT_BASE_URL
-    model = os.getenv("LLM_MODEL") or os.getenv("MODEL_NAME") or DEFAULT_MODEL
-    return OpenAI(base_url=base_url, api_key=api_key), model
+    return OpenAI(base_url=settings.base_url, api_key=settings.api_key), settings.main_model
 
 
 def _strip_code_fence(text: str) -> str:
@@ -81,6 +85,69 @@ def _strip_code_fence(text: str) -> str:
     return s
 
 
+_TRANSIENT_API_ERRORS = (
+    APIConnectionError,
+    APITimeoutError,
+    RateLimitError,
+    InternalServerError,
+    TimeoutError,
+    ConnectionError,
+)
+
+_ORDER_ID_RE = re.compile(r"\bDH-\d{4}-\d{3}\b", re.IGNORECASE)
+_PHONE_RE = re.compile(r"(?<!\d)(?:\+84|0)\d[\d\s.\-]{7,10}\d(?!\d)")
+_NON_LOOKUP_HINTS = (
+    "đổi", "trả", "bảo hành", "lỗi", "hỏng", "hoàn tiền", "refund", "hủy", "huỷ", "chính sách", "tồn kho", "còn hàng", "giá",
+)
+
+
+def _chat_completion_with_retry(
+    client: OpenAI,
+    *,
+    max_api_retries: int = 2,
+    base_delay: float = 0.5,
+    **kwargs: Any,
+) -> Any:
+    """Gọi chat.completions.create kèm retry/exponential backoff cho lỗi mạng hoặc 5xx/429 tạm thời."""
+    for attempt in range(max_api_retries + 1):
+        try:
+            return client.chat.completions.create(**kwargs)
+        except _TRANSIENT_API_ERRORS:
+            if attempt == max_api_retries:
+                raise
+            time.sleep(base_delay * (2**attempt))
+
+
+def fast_classify_intent(user_text: str) -> IntentClassification | None:
+    """Phân loại nhanh không cần gọi LLM cho các câu tra đơn rõ ràng (vẫn validate qua Pydantic)."""
+    low = user_text.lower()
+    if any(kw in low for kw in _NON_LOOKUP_HINTS):
+        return None
+    oid_m = _ORDER_ID_RE.search(user_text)
+    phone_m = _PHONE_RE.search(user_text)
+    if not oid_m and not phone_m:
+        return None
+    try:
+        return IntentClassification.model_validate(
+            {
+                "intent": "order_lookup",
+                "order_id": oid_m.group(0).upper() if oid_m else None,
+                "phone": phone_m.group(0) if phone_m else None,
+                "confidence": 0.95,
+            }
+        )
+    except ValidationError:
+        return None
+
+
+def _strip_schema_titles(node: Any) -> Any:
+    if isinstance(node, dict):
+        return {k: _strip_schema_titles(v) for k, v in node.items() if k != "title"}
+    if isinstance(node, list):
+        return [_strip_schema_titles(item) for item in node]
+    return node
+
+
 def classify_intent(
     user_text: str,
     client: OpenAI,
@@ -88,20 +155,21 @@ def classify_intent(
     max_retries: int = 2,
 ) -> IntentClassification:
     """Tính năng #1: Phân loại ý định & trích xuất order_id/phone qua Pydantic, retry tối đa 2 lần."""
-    schema_json = json.dumps(IntentClassification.model_json_schema(), ensure_ascii=False)
+    schema_json = json.dumps(
+        _strip_schema_titles(IntentClassification.model_json_schema()),
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
     messages: list[dict[str, Any]] = [
         {
             "role": "system",
-            "content": (
-                "Phân loại yêu cầu khách hàng của SiroTech và trích xuất order_id, phone, product_query nếu có. "
-                f"Chỉ trả về JSON thuần hợp lệ đúng schema sau:\n{schema_json}"
-            ),
+            "content": INTENT_CLASSIFIER_SYSTEM_TEMPLATE.format(schema_json=schema_json),
         },
         {"role": "user", "content": user_text},
     ]
 
     for attempt in range(max_retries + 1):
-        resp = client.chat.completions.create(model=model, messages=messages, temperature=0)
+        resp = _chat_completion_with_retry(client, model=model, messages=messages, temperature=0)
         raw = _strip_code_fence(resp.choices[0].message.content or "")
         try:
             return IntentClassification.model_validate_json(raw)
@@ -156,6 +224,87 @@ class LoopDetector:
         return None
 
 
+def compact_history(
+    messages: list[dict[str, Any]],
+    *,
+    keep_recent_turns: int = 2,
+    max_old_tool_chars: int = 400,
+    max_history_turns: int = 12,
+) -> list[dict[str, Any]]:
+    """Nén lịch sử hội thoại để chặn phình token trên phiên dài:
+
+    1. Sliding Window: nếu vượt quá `max_history_turns` lượt user, tóm gọn các lượt cũ nhất
+       thành 1 dòng `[Tóm tắt hội thoại trước đó]` ngay sau `SYSTEM_PROMPT`.
+    2. Tool-Output Pruning: rút gọn các `role == "tool"` dài quá `max_old_tool_chars` ở các lượt
+       cũ hơn `keep_recent_turns` lượt gần nhất.
+    - Không bao giờ sửa `messages[0]` (SYSTEM_PROMPT) để giữ ổn định Prefix Cache.
+    """
+    working = [dict(m) for m in messages]
+    user_indices = [i for i, m in enumerate(working) if m.get("role") == "user"]
+
+    # 1. Sliding Window cho hội thoại cực dài (> max_history_turns)
+    if len(user_indices) > max_history_turns:
+        keep_from = user_indices[-max_history_turns]
+        has_system = bool(working and working[0].get("role") == "system")
+        head = [working[0]] if has_system else []
+        dropped = working[1 if has_system else 0 : keep_from]
+        summary_lines: list[str] = []
+        for msg in dropped:
+            role = msg.get("role")
+            if role in {"user", "assistant"}:
+                text = str(msg.get("content", "")).strip().splitlines()[0] if msg.get("content") else ""
+                if text:
+                    prefix = "Khách" if role == "user" else "Agent"
+                    summary_lines.append(f"- {prefix}: {text[:100]}")
+        summary_msg = {
+            "role": "assistant",
+            "content": "[Tóm tắt hội thoại trước đó]\n" + "\n".join(summary_lines[-8:]),
+        }
+        working = head + [summary_msg] + working[keep_from:]
+        user_indices = [i for i, m in enumerate(working) if m.get("role") == "user"]
+
+    if len(user_indices) <= keep_recent_turns:
+        return working
+
+    # 2. Nén tool output quá dài của những lượt cũ
+    cutoff_idx = user_indices[-keep_recent_turns]
+    compacted: list[dict[str, Any]] = []
+    for idx, msg in enumerate(working):
+        if idx < cutoff_idx and msg.get("role") == "tool":
+            content = str(msg.get("content", ""))
+            if len(content) > max_old_tool_chars:
+                summary = _summarize_tool_payload(content)
+                compacted.append({**msg, "content": summary})
+                continue
+        compacted.append(msg)
+    return compacted
+
+
+def _summarize_tool_payload(content: str) -> str:
+    try:
+        parsed = json.loads(content)
+        if isinstance(parsed, dict):
+            stub: dict[str, Any] = {"_compacted": True, "ok": parsed.get("ok")}
+            for field_name in ("message", "error", "verdict", "skill", "path", "count"):
+                if field_name in parsed:
+                    stub[field_name] = parsed[field_name]
+            return json.dumps(stub, ensure_ascii=False)
+    except Exception:
+        pass
+    return json.dumps(
+        {"_compacted": True, "preview": content[:180] + "..."},
+        ensure_ascii=False,
+    )
+
+
+def _memory_signature(facts: list[dict[str, Any]]) -> str:
+    if not facts:
+        return ""
+    canonical = [(f.get("key"), f.get("value"), f.get("source"), f.get("date")) for f in facts]
+    raw = json.dumps(canonical, ensure_ascii=False, sort_keys=True)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+
+
 @dataclass
 class AgentRunResult:
     run_id: str
@@ -167,6 +316,7 @@ class AgentRunResult:
     tool_calls_used: int
     customer_id: str | None = None
     recalled_memory: list[dict[str, Any]] = field(default_factory=list)
+    memory_signature: str = ""
     prompt_tokens: int = 0
     cached_tokens: int = 0
     completion_tokens: int = 0
@@ -194,7 +344,10 @@ def _resolve_customer_id(
     classification: IntentClassification | None,
     orders_file: Path,
 ) -> str | None:
-    """Suy ra customer_id từ tham số trực tiếp hoặc từ order_id / phone trong orders.json."""
+    """Suy ra customer_id từ phiên đã gắn hoặc từ order_id/phone trong orders.json.
+
+    Nếu phiên đã có `customer_id`, luôn giữ nguyên để tránh nhảy sang khách hàng khác (Session Isolation).
+    """
     if customer_id and customer_id.strip():
         return customer_id.strip().upper()
     if classification is None or (not classification.order_id and not classification.phone):
@@ -210,95 +363,71 @@ def _resolve_customer_id(
     return None
 
 
-def write_trace_jsonl(trace_path: Path, spans: list[dict[str, Any]]) -> None:
-    trace_path.parent.mkdir(parents=True, exist_ok=True)
-    with trace_path.open("a", encoding="utf-8") as fh:
-        for span in spans:
-            fh.write(json.dumps(span, ensure_ascii=False) + "\n")
-
-
 def run_helpdesk_agent(
     user_query: str,
     client: OpenAI | None = None,
     model: str | None = None,
     *,
+    fast_model: str | None = None,
+    session_id: str | None = None,
     customer_id: str | None = None,
+    enforce_customer_isolation: bool = True,
     memory_store: CustomerMemoryStore | None = None,
+    last_injected_memory_sig: str = "",
     conversation_history: list[dict[str, Any]] | None = None,
     max_steps: int = 6,
     max_tool_calls: int = 10,
+    max_token_budget: int = 32_000,
+    timeout_seconds: float = 60.0,
     max_same_action: int = 2,
     max_same_observation: int = 2,
     classify_first: bool = True,
+    use_fast_regex_classifier: bool | None = None,
+    max_history_turns: int | None = None,
     orders_file: Path = ORDERS_FILE,
     inventory_file: Path = INVENTORY_FILE,
     tickets_file: Path = TICKETS_FILE,
     trace_file: Path | None = None,
+    tool_executor: ToolExecutor | None = None,
+    response_cache: FAQResponseCache | None = None,
 ) -> AgentRunResult:
+    settings = get_settings(load_env_file=False)
     if client is None:
         client, resolved_model = get_llm_client()
         model = model or resolved_model
+        classifier_model = fast_model or settings.fast_model or model
     else:
         model = model or DEFAULT_MODEL
+        classifier_model = fast_model or model
 
     run_id = uuid.uuid4().hex[:12]
-    seq = 0
-    trace: list[dict[str, Any]] = []
+    t_start = time.monotonic()
+    audit = AuditLogger(
+        run_id=run_id,
+        session_id=session_id,
+        trace_file=trace_file,
+        log_content=settings.trace_log_content,
+    )
 
-    def record_span(event: str, **payload: Any) -> None:
-        nonlocal seq
-        seq += 1
-        trace.append(
-            {
-                "run_id": run_id,
-                "seq": seq,
-                "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-                "event": event,
-                **payload,
-            }
-        )
-
+    prompt_tokens = 0
+    cached_tokens = 0
+    completion_tokens = 0
+    tool_calls_used = 0
     classification: IntentClassification | None = None
-    if classify_first:
-        classification = classify_intent(user_query, client=client, model=model, max_retries=2)
-        record_span("intent_classified", step=0, data=classification.model_dump())
-
-    resolved_cid = _resolve_customer_id(customer_id, classification, orders_file)
     recalled_memory: list[dict[str, Any]] = []
-    memory_block = ""
-    if memory_store is not None and resolved_cid:
-        recalled_memory = memory_store.recall(resolved_cid)
-        memory_block = memory_store.format_for_context(resolved_cid)
-        if recalled_memory:
-            record_span("memory_recalled", step=0, customer_id=resolved_cid, count=len(recalled_memory))
+    mem_sig = last_injected_memory_sig
+    resolved_cid = customer_id.strip().upper() if customer_id and customer_id.strip() else None
 
-    # Dựng mảng messages giữ prefix tĩnh (SYSTEM_PROMPT -> Append-only History -> Dynamic User Turn)
+    history_limit = max_history_turns if max_history_turns is not None else settings.max_history_turns
     if conversation_history:
-        messages = list(conversation_history)
+        messages = compact_history(list(conversation_history), max_history_turns=history_limit)
         if not messages or messages[0].get("role") != "system":
             messages.insert(0, {"role": "system", "content": SYSTEM_PROMPT})
     else:
         messages = [{"role": "system", "content": SYSTEM_PROMPT}]
 
-    user_parts = [user_query]
-    if memory_block:
-        user_parts.append(memory_block)
-    if classification is not None:
-        user_parts.append(f"[Intent]: {classification.model_dump_json()}")
-    messages.append({"role": "user", "content": "\n\n".join(user_parts)})
-
-    detector = LoopDetector(
-        max_same_action=max_same_action,
-        max_same_observation=max_same_observation,
-    )
-    prompt_tokens = 0
-    cached_tokens = 0
-    completion_tokens = 0
-    tool_calls_used = 0
-
     def finalize(answer: str, stop_reason: str, steps_used: int) -> AgentRunResult:
-        if trace_file is not None:
-            write_trace_jsonl(trace_file, trace)
+        audit.flush()
         return AgentRunResult(
             run_id=run_id,
             query=user_query,
@@ -309,16 +438,104 @@ def run_helpdesk_agent(
             tool_calls_used=tool_calls_used,
             customer_id=resolved_cid,
             recalled_memory=recalled_memory,
+            memory_signature=mem_sig,
             prompt_tokens=prompt_tokens,
             cached_tokens=cached_tokens,
             completion_tokens=completion_tokens,
             total_tokens=prompt_tokens + completion_tokens,
-            trace=trace,
+            trace=audit.spans,
             messages=messages,
         )
 
+    if classify_first:
+        regex_enabled = (
+            use_fast_regex_classifier
+            if use_fast_regex_classifier is not None
+            else settings.use_fast_regex_classifier
+        )
+        fast_hit = fast_classify_intent(user_query) if regex_enabled else None
+        if fast_hit is not None:
+            classification = fast_hit
+            audit.record("intent_classified", step=0, model="regex_fast_path", data=classification.model_dump())
+        else:
+            try:
+                classification = classify_intent(
+                    user_query, client=client, model=classifier_model, max_retries=2
+                )
+                audit.record("intent_classified", step=0, model=classifier_model, data=classification.model_dump())
+            except ValidationError as err:
+                audit.record("intent_classification_failed", step=0, error=str(err))
+                return finalize(
+                    "Xin lỗi, hệ thống không thể phân tích yêu cầu đúng định dạng sau 2 lần thử lại. "
+                    "Bạn vui lòng diễn đạt lại ngắn gọn (kèm mã đơn DH-YYYY-NNN hoặc SĐT nếu có).",
+                    "intent_schema_error",
+                    0,
+                )
+
+    was_bound = resolved_cid is not None
+    resolved_cid = _resolve_customer_id(resolved_cid, classification, orders_file)
+
+    # Selective Memory Recall theo intent + chống chèn lặp memory_block qua nhiều lượt
+    memory_block = ""
+    if memory_store is not None and resolved_cid:
+        rel_keys = relevant_keys_for_intent(classification.intent if classification else None)
+        recalled_memory = memory_store.recall(resolved_cid, relevant_keys=rel_keys)
+        new_sig = _memory_signature(recalled_memory)
+        if recalled_memory and new_sig != last_injected_memory_sig:
+            memory_block = memory_store.format_for_context(resolved_cid, relevant_keys=rel_keys)
+            mem_sig = new_sig
+            audit.record(
+                "memory_recalled",
+                step=0,
+                customer_id=resolved_cid,
+                count=len(recalled_memory),
+                relevant_keys=rel_keys,
+            )
+
+    user_parts = [user_query]
+    if memory_block:
+        user_parts.append(memory_block)
+    if classification is not None:
+        user_parts.append(f"[Intent]: {classification.model_dump_json(exclude_none=True)}")
+    messages.append({"role": "user", "content": "\n\n".join(user_parts)})
+
+    # Kiểm tra FAQ / Public Response Cache (trả ngay 0 LLM call cho câu hỏi chính sách/tồn kho lặp lại)
+    if (
+        response_cache is not None
+        and classification is not None
+        and not classification.order_id
+        and not classification.phone
+    ):
+        cached_ans = response_cache.get(classification.intent, user_query)
+        if cached_ans is not None:
+            messages.append({"role": "assistant", "content": cached_ans})
+            audit.record("faq_cache_hit", step=0, intent=classification.intent)
+            return finalize(cached_ans, "completed", 0)
+
+    allowed_cid = resolved_cid if (enforce_customer_isolation and (was_bound or resolved_cid)) else None
+    executor: ToolExecutor = tool_executor or LocalToolExecutor(
+        orders_file=orders_file,
+        inventory_file=inventory_file,
+        tickets_file=tickets_file,
+        memory_store=memory_store,
+        customer_id=resolved_cid,
+        allowed_customer_id=allowed_cid,
+        session_id=session_id or f"run-{run_id}",
+    )
+
+    detector = LoopDetector(
+        max_same_action=max_same_action,
+        max_same_observation=max_same_observation,
+    )
+
     for step in range(1, max_steps + 1):
-        resp = client.chat.completions.create(
+        if time.monotonic() - t_start > timeout_seconds:
+            reason = f"Vượt quá thời gian xử lý tối đa ({timeout_seconds}s)."
+            audit.record("timeout_exceeded", step=step, detail=reason)
+            return finalize(f"[HẾT THỜI GIAN] {reason} Chuyển nhân viên hỗ trợ.", "timeout_exceeded", step - 1)
+
+        resp = _chat_completion_with_retry(
+            client,
             model=model,
             messages=messages,
             tools=TOOLS_SPEC,
@@ -334,22 +551,36 @@ def run_helpdesk_agent(
 
         messages.append(_assistant_to_dict(msg))
 
+        if (prompt_tokens + completion_tokens) > max_token_budget and msg.tool_calls:
+            reason = f"Vượt ngân sách token ({prompt_tokens + completion_tokens}/{max_token_budget})."
+            audit.record("token_budget_exceeded", step=step, detail=reason)
+            return finalize(f"[HẾT NGÂN SÁCH TOKEN] {reason} Chuyển nhân viên hỗ trợ.", "token_budget_exceeded", step)
+
         if not msg.tool_calls:
             stop_reason = "truncated_max_tokens" if choice.finish_reason == "length" else "completed"
-            record_span(
+            final_text = (msg.content or "").strip()
+            if (
+                stop_reason == "completed"
+                and response_cache is not None
+                and classification is not None
+                and not classification.order_id
+                and not classification.phone
+            ):
+                response_cache.set(classification.intent, user_query, final_text)
+            audit.record(
                 "final_answer",
                 step=step,
                 finish_reason=choice.finish_reason,
                 tool_calls_requested=[],
             )
-            return finalize((msg.content or "").strip(), stop_reason, step)
+            return finalize(final_text, stop_reason, step)
 
         for call in msg.tool_calls:
             tool_calls_used += 1
             if tool_calls_used > max_tool_calls:
                 tool_calls_used -= 1
                 reason = f"Hết ngân sách gọi tool ({max_tool_calls} lượt)."
-                record_span("tool_budget_exceeded", step=step, detail=reason)
+                audit.record("tool_budget_exceeded", step=step, detail=reason)
                 return finalize(f"[DỪNG] {reason} Chuyển nhân viên hỗ trợ.", "tool_budget_exceeded", step)
 
             fn_name = call.function.name
@@ -371,7 +602,7 @@ def run_helpdesk_agent(
             else:
                 loop_reason = detector.check_action(fn_name, parsed_args)
                 if loop_reason:
-                    record_span("loop_detected", step=step, tool=fn_name, args=parsed_args, detail=loop_reason)
+                    audit.record("loop_detected", step=step, tool=fn_name, args=parsed_args, detail=loop_reason)
                     return finalize(
                         f"[DỪNG DO LẶP] {loop_reason} Chuyển nhân viên hỗ trợ.",
                         "loop_detected",
@@ -379,18 +610,12 @@ def run_helpdesk_agent(
                     )
 
                 t0 = time.monotonic()
-                obs_dict = execute_tool(
-                    fn_name,
-                    parsed_args,
-                    orders_file=orders_file,
-                    inventory_file=inventory_file,
-                    tickets_file=tickets_file,
-                )
+                obs_dict = executor.execute(fn_name, parsed_args)
                 elapsed_ms = round((time.monotonic() - t0) * 1000)
                 is_error = obs_dict.get("ok") is False
 
             obs_json = json.dumps(obs_dict, ensure_ascii=False)
-            record_span(
+            audit.record(
                 "tool_call",
                 step=step,
                 tool=fn_name,
@@ -403,7 +628,7 @@ def run_helpdesk_agent(
 
             post_loop = detector.check_observation(fn_name, obs_json, is_error=is_error)
             if post_loop:
-                record_span("loop_detected", step=step, tool=fn_name, args=parsed_args, detail=post_loop)
+                audit.record("loop_detected", step=step, tool=fn_name, args=parsed_args, detail=post_loop)
                 return finalize(
                     f"[DỪNG DO LẶP] {post_loop} Chuyển nhân viên hỗ trợ.",
                     "loop_detected",
@@ -411,12 +636,12 @@ def run_helpdesk_agent(
                 )
 
     budget_msg = f"Đã chạy đủ {max_steps} bước nhưng chưa hoàn thành."
-    record_span("step_budget_exceeded", step=max_steps, detail=budget_msg)
+    audit.record("step_budget_exceeded", step=max_steps, detail=budget_msg)
     return finalize(f"[HẾT NGÂN SÁCH] {budget_msg} Chuyển nhân viên hỗ trợ.", "step_budget_exceeded", max_steps)
 
 
 class HelpdeskSession:
-    """Quản lý hội thoại nhiều lượt + Persistent Memory xuyên phiên (Tính năng #3)."""
+    """Quản lý hội thoại nhiều lượt + Persistent Memory xuyên phiên + Cô lập khách hàng."""
 
     def __init__(
         self,
@@ -426,21 +651,31 @@ class HelpdeskSession:
         memory_store: CustomerMemoryStore | None = None,
         client: OpenAI | None = None,
         model: str | None = None,
+        fast_model: str | None = None,
         orders_file: Path = ORDERS_FILE,
         inventory_file: Path = INVENTORY_FILE,
         tickets_file: Path = TICKETS_FILE,
         trace_file: Path | None = None,
+        auto_audit_log: bool = False,
+        enforce_customer_isolation: bool = True,
+        tool_executor: ToolExecutor | None = None,
+        response_cache: FAQResponseCache | None = None,
     ) -> None:
         self.session_id = session_id
         self.customer_id = customer_id.strip().upper() if customer_id else None
         self.memory_store = memory_store or CustomerMemoryStore()
         self.client = client
         self.model = model
+        self.fast_model = fast_model
         self.orders_file = orders_file
         self.inventory_file = inventory_file
         self.tickets_file = tickets_file
-        self.trace_file = trace_file
+        self.trace_file = trace_file or (DEFAULT_AUDIT_LOG_FILE if auto_audit_log else None)
+        self.enforce_customer_isolation = enforce_customer_isolation
+        self.tool_executor = tool_executor
+        self.response_cache = response_cache
         self.history: list[dict[str, Any]] = [{"role": "system", "content": SYSTEM_PROMPT}]
+        self._last_injected_memory_sig: str = ""
         self.cache_telemetry = CacheTelemetry(prefix_hash=compute_prefix_hash(SYSTEM_PROMPT, TOOLS_SPEC))
         self.keep_warm = KeepWarmManager()
 
@@ -495,6 +730,8 @@ class HelpdeskSession:
         *,
         max_steps: int = 6,
         max_tool_calls: int = 10,
+        max_token_budget: int = 32_000,
+        timeout_seconds: float = 60.0,
         classify_first: bool = True,
     ) -> AgentRunResult:
         # Người dùng hoạt động lại -> reset bộ đếm Keep-Warm ping và kiểm tra ổn định Prefix Cache
@@ -504,21 +741,47 @@ class HelpdeskSession:
             user_query,
             client=self.client,
             model=self.model,
+            fast_model=self.fast_model,
+            session_id=self.session_id,
             customer_id=self.customer_id,
+            enforce_customer_isolation=self.enforce_customer_isolation,
             memory_store=self.memory_store,
+            last_injected_memory_sig=self._last_injected_memory_sig,
             conversation_history=self.history,
             max_steps=max_steps,
             max_tool_calls=max_tool_calls,
+            max_token_budget=max_token_budget,
+            timeout_seconds=timeout_seconds,
             classify_first=classify_first,
             orders_file=self.orders_file,
             inventory_file=self.inventory_file,
             tickets_file=self.tickets_file,
             trace_file=self.trace_file,
+            tool_executor=self.tool_executor,
+            response_cache=self.response_cache,
         )
         self.cache_telemetry.record_usage(res.prompt_tokens, res.cached_tokens)
         if res.customer_id and not self.customer_id:
             self.customer_id = res.customer_id
-        # Chỉ cập nhật history nếu kết thúc bình thường; lỗi/dừng cưỡng bức giữ sạch lượt trước
+        # Chỉ cập nhật history & memory signature nếu kết thúc bình thường; lỗi/dừng cưỡng bức giữ sạch lượt trước
         if res.stop_reason == "completed":
             self.history = res.messages
+            self._last_injected_memory_sig = res.memory_signature
         return res
+
+
+__all__ = [
+    "DEFAULT_BASE_URL",
+    "DEFAULT_MODEL",
+    "STOP_REASONS",
+    "SYSTEM_PROMPT",
+    "AgentRunResult",
+    "HelpdeskSession",
+    "LoopDetector",
+    "build_system_prompt",
+    "classify_intent",
+    "compact_history",
+    "get_llm_client",
+    "run_helpdesk_agent",
+    "write_trace_jsonl",
+]

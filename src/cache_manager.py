@@ -12,6 +12,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
+import time
+import unicodedata
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -276,3 +279,52 @@ def compare_warm_vs_switch_model(
         "recommended": "stay_warm_model_a" if cost_a <= cost_b else "switch_model_b",
         "savings_usd": round(abs(cost_b - cost_a), 6),
     }
+
+
+def _normalize_faq_key(text: str) -> str:
+    s = text.strip().lower().replace("đ", "d")
+    s = "".join(ch for ch in unicodedata.normalize("NFD", s) if unicodedata.category(ch) != "Mn")
+    s = re.sub(r"[^a-z0-9\s]", " ", s)
+    return " ".join(s.split())
+
+
+class FAQResponseCache:
+    """Bộ đệm câu trả lời công khai (chính sách / tồn kho) giữa nhiều khách hàng để cắt 100% LLM call lặp."""
+
+    CACHEABLE_INTENTS = frozenset({"policy_question", "inventory_check"})
+
+    def __init__(self, ttl_seconds: float = 300.0, max_entries: int = 256) -> None:
+        self.ttl_seconds = ttl_seconds
+        self.max_entries = max_entries
+        self._store: dict[str, tuple[float, str]] = {}
+        self.hits = 0
+        self.misses = 0
+
+    def get(self, intent: str, query: str) -> str | None:
+        if intent not in self.CACHEABLE_INTENTS:
+            return None
+        key = f"{intent}:{_normalize_faq_key(query)}"
+        entry = self._store.get(key)
+        if entry is None:
+            self.misses += 1
+            return None
+        expires_at, answer = entry
+        if time.monotonic() > expires_at:
+            self._store.pop(key, None)
+            self.misses += 1
+            return None
+        self.hits += 1
+        return answer
+
+    def set(self, intent: str, query: str, answer: str) -> None:
+        if intent not in self.CACHEABLE_INTENTS or not answer.strip():
+            return
+        key = f"{intent}:{_normalize_faq_key(query)}"
+        if len(self._store) >= self.max_entries:
+            self._store.pop(next(iter(self._store)), None)
+        self._store[key] = (time.monotonic() + self.ttl_seconds, answer)
+
+    def clear(self) -> None:
+        self._store.clear()
+        self.hits = 0
+        self.misses = 0

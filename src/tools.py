@@ -1,29 +1,45 @@
-"""Tính năng #2 & #4: Tool Contract đủ 4 thành phần, mọi lỗi trả {'ok', 'error', 'hint'}."""
+"""Tính năng #2 & #4: Tool Contract đủ 4 thành phần, mọi lỗi trả {'ok', 'error', 'hint'}.
+
+Nâng cấp Chặng 1:
+- Ghi file an toàn (atomic write) + sinh ticket_id dựa trên max ID hiện có (chống trùng khi xóa/đồng thời).
+- TTL Cache cho các tool chỉ đọc (siro_lookup_inventory, siro_load_skill) tự vô hiệu khi file đổi mtime.
+- Tool `siro_save_memory` (mức tác dụng phụ 1) cho phép Agent tự lưu sở thích/fact bền vững.
+- Cô lập phiên (`allowed_customer_id`) trên `siro_lookup_order` chống rò rỉ dữ liệu giữa khách hàng.
+- Giao diện `ToolExecutor` / `LocalToolExecutor` sẵn sàng cắm MCP Client ở Chặng 2 (#9).
+"""
 
 from __future__ import annotations
 
+import copy
 import importlib.util
 import json
+import os
 import re
+import tempfile
+import time
 import unicodedata
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Protocol
 
 from pydantic import BaseModel, Field, ValidationError
 
+from src.config import (
+    DATA_DIR,
+    DEFAULT_REFERENCE_DATE,
+    INVENTORY_FILE,
+    ORDERS_FILE,
+    SKILLS_DIR,
+    TICKETS_FILE,
+)
+from src.memory import CustomerMemoryStore
 from src.schemas import TicketIssueType, TicketRecord, normalize_phone
 from src.skills import DEFAULT_SKILLS_DIR, load_skill_content
+from src.storage import atomic_write_json, file_lock
 
-DATA_DIR = Path(__file__).resolve().parent.parent / "data"
-ORDERS_FILE = DATA_DIR / "orders.json"
-INVENTORY_FILE = DATA_DIR / "inventory.json"
-TICKETS_FILE = DATA_DIR / "tickets.json"
-VERIFY_RETURN_SCRIPT = (
-    Path(__file__).resolve().parent.parent / "skills" / "doi-tra-bao-hanh" / "scripts" / "verify_return.py"
-)
-
+VERIFY_RETURN_SCRIPT = SKILLS_DIR / "doi-tra-bao-hanh" / "scripts" / "verify_return.py"
 ORDER_ID_PATTERN = re.compile(r"^DH-\d{4}-\d{3}$")
+_TICKET_ID_NUM_RE = re.compile(r"^TK-(\d+)$")
 
 
 def _load_verify_return_fn():
@@ -36,19 +52,79 @@ def _load_verify_return_fn():
 
 _VERIFY_RETURN_FN = _load_verify_return_fn()
 
+
+# ---------------------------------------------------------------------------
+# TTL Cache cho Tool chỉ đọc (tiết kiệm I/O & hỗ trợ tái sử dụng kết quả lặp)
+# ---------------------------------------------------------------------------
+
+
+class ReadOnlyTTLCache:
+    """Bộ đệm TTL trong tiến trình cho tool chỉ đọc, tự vô hiệu khi file nguồn đổi mtime."""
+
+    def __init__(self, ttl_seconds: float = 300.0, max_entries: int = 256) -> None:
+        self.ttl_seconds = ttl_seconds
+        self.max_entries = max_entries
+        self._store: dict[str, tuple[float, int, dict[str, Any]]] = {}
+        self.hits = 0
+        self.misses = 0
+
+    @staticmethod
+    def _file_version(path: Path) -> int:
+        try:
+            return path.stat().st_mtime_ns
+        except OSError:
+            return -1
+
+    def get(self, key: str, source_path: Path) -> dict[str, Any] | None:
+        entry = self._store.get(key)
+        if entry is None:
+            self.misses += 1
+            return None
+        expires_at, saved_mtime, value = entry
+        if time.monotonic() > expires_at or saved_mtime != self._file_version(source_path):
+            self._store.pop(key, None)
+            self.misses += 1
+            return None
+        self.hits += 1
+        return copy.deepcopy(value)
+
+    def set(self, key: str, source_path: Path, value: dict[str, Any]) -> None:
+        if len(self._store) >= self.max_entries:
+            oldest_key = next(iter(self._store))
+            self._store.pop(oldest_key, None)
+        self._store[key] = (
+            time.monotonic() + self.ttl_seconds,
+            self._file_version(source_path),
+            copy.deepcopy(value),
+        )
+
+    def clear(self) -> None:
+        self._store.clear()
+        self.hits = 0
+        self.misses = 0
+
+
+READ_ONLY_TOOL_CACHE = ReadOnlyTTLCache()
+
+
+def clear_tool_cache() -> None:
+    """Xoá sạch cache của các tool chỉ đọc (dùng trong test hoặc khi nạp lại dữ liệu)."""
+    READ_ONLY_TOOL_CACHE.clear()
+
+
 # Single source of truth cho bảng phân quyền Tool (mức tác dụng phụ 0 -> 3)
 TOOL_PERMISSIONS: dict[str, dict[str, Any]] = {
     "siro_lookup_order": {
         "side_effect_level": 0,
         "access": "read_only",
-        "scope": "Đọc đơn hàng theo order_id hoặc phone khớp trong data/orders.json",
+        "scope": "Đọc đơn hàng theo order_id hoặc phone khớp trong data/orders.json (có kiểm cô lập phiên)",
         "requires_approval": False,
-        "max_impact": "Không ghi dữ liệu; chỉ trả đúng đơn khớp định danh khách cung cấp.",
+        "max_impact": "Không ghi dữ liệu; chỉ trả đúng đơn khớp định danh khách sở hữu.",
     },
     "siro_lookup_inventory": {
         "side_effect_level": 0,
         "access": "read_only",
-        "scope": "Đọc tồn kho và giá bán trong data/inventory.json (tối đa 10 mục/lần)",
+        "scope": "Đọc tồn kho và giá bán trong data/inventory.json (tối đa 10 mục/lần, có TTL cache)",
         "requires_approval": False,
         "max_impact": "Không ghi dữ liệu; dữ liệu danh mục công khai.",
     },
@@ -66,6 +142,13 @@ TOOL_PERMISSIONS: dict[str, dict[str, Any]] = {
         "requires_approval": False,
         "max_impact": "Chỉ đọc và tính toán xác định; không sửa file dữ liệu.",
     },
+    "siro_save_memory": {
+        "side_effect_level": 1,
+        "access": "write_reversible",
+        "scope": "Lưu sở thích/fact bền vững của đúng customer_id hiện tại vào data/memory.json (có source & date)",
+        "requires_approval": False,
+        "max_impact": "Chỉ cập nhật hồ sơ sở thích khách hàng, ghi đè mềm bằng status='superseded'.",
+    },
     "siro_create_ticket": {
         "side_effect_level": 2,
         "access": "write_reversible",
@@ -76,7 +159,7 @@ TOOL_PERMISSIONS: dict[str, dict[str, Any]] = {
     "siro_refund_order": {
         "side_effect_level": 3,
         "access": "write_irreversible",
-        "scope": "Hoàn tiền giả lập (sẽ tích hợp LangGraph interrupt() ở Chặng 3)",
+        "scope": "Hoàn tiền giả lập qua LangGraph interrupt() + Checkpointer (Chặng 2)",
         "requires_approval": True,
         "max_impact": "Giao dịch tài chính — bắt buộc nhân viên/quản lý duyệt trước khi ghi.",
     },
@@ -91,14 +174,50 @@ def _load_json(path: Path) -> list[dict[str, Any]]:
 
 
 def _save_json(path: Path, data: list[dict[str, Any]]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    """Ghi JSON an toàn theo kiểu atomic write (file tạm cùng thư mục + os.replace)."""
+    atomic_write_json(path, data)
+
+
+def _next_ticket_id(tickets: list[dict[str, Any]]) -> str:
+    max_num = 0
+    for tk in tickets:
+        m = _TICKET_ID_NUM_RE.fullmatch(str(tk.get("ticket_id", "")).strip().upper())
+        if m:
+            max_num = max(max_num, int(m.group(1)))
+    return f"TK-{max_num + 1:04d}"
 
 
 def _norm_text(text: str) -> str:
     text = text.strip().lower().replace("đ", "d")
     decomposed = unicodedata.normalize("NFD", text)
     return "".join(ch for ch in decomposed if unicodedata.category(ch) != "Mn")
+
+
+def _compact_schema(model_cls: type[BaseModel]) -> dict[str, Any]:
+    """Xuất JSON schema gọn cho LLM bằng cách bỏ các khóa 'title' dư thừa (tiết kiệm token prefix)."""
+
+    def _strip_titles(node: Any) -> Any:
+        if isinstance(node, dict):
+            return {k: _strip_titles(v) for k, v in node.items() if k != "title"}
+        if isinstance(node, list):
+            return [_strip_titles(item) for item in node]
+        return node
+
+    return _strip_titles(model_cls.model_json_schema())
+
+
+def _summarize_order(order: dict[str, Any]) -> dict[str, Any]:
+    """Bản tóm tắt gọn khi tra theo SĐT ra nhiều đơn (tránh phình tool output)."""
+    return {
+        "order_id": order.get("order_id"),
+        "customer_id": order.get("customer_id"),
+        "status": order.get("status"),
+        "status_label": order.get("status_label"),
+        "total_vnd": order.get("total_vnd"),
+        "created_at": order.get("created_at"),
+        "delivered_at": order.get("delivered_at"),
+        "item_count": len(order.get("items", [])),
+    }
 
 
 def _error(code: str, hint: str, **extra: Any) -> dict[str, Any]:
@@ -173,6 +292,28 @@ class CreateTicketInput(BaseModel):
     )
 
 
+class SaveMemoryInput(BaseModel):
+    key: str = Field(
+        ...,
+        min_length=2,
+        max_length=50,
+        description=(
+            "Tên thuộc tính bền vững cần nhớ (vd: 'contact_preference', 'os', 'budget', "
+            "'preferred_brand', 'shipping_address', 'delivery_note')."
+        ),
+    )
+    value: str = Field(
+        ...,
+        min_length=1,
+        max_length=200,
+        description="Giá trị cụ thể khách hàng yêu cầu ghi nhớ (vd: 'Chỉ liên hệ sau 19h tối').",
+    )
+    durable: bool = Field(
+        default=True,
+        description="true cho sở thích/thông tin bền vững; false cho trạng thái nhất thời (sẽ bỏ qua không lưu).",
+    )
+
+
 class LoadSkillInput(BaseModel):
     skill_name: str = Field(
         ...,
@@ -199,8 +340,8 @@ class RunReturnVerifierInput(BaseModel):
         description="SKU sản phẩm muốn đổi sang nếu khách đổi mẫu (ví dụ: 'KB-K8PRO').",
     )
     reference_date: str = Field(
-        default="2026-12-18",
-        description="Ngày đối chiếu YYYY-MM-DD (mặc định '2026-12-18').",
+        default=DEFAULT_REFERENCE_DATE,
+        description=f"Ngày đối chiếu YYYY-MM-DD (mặc định '{DEFAULT_REFERENCE_DATE}').",
     )
     check_ticket: bool = Field(
         default=False,
@@ -218,6 +359,7 @@ def siro_lookup_order(
     phone: str | None = None,
     *,
     orders_file: Path = ORDERS_FILE,
+    allowed_customer_id: str | None = None,
 ) -> dict[str, Any]:
     oid = order_id.strip().upper() if order_id and order_id.strip() else None
     raw_phone = phone.strip() if phone and phone.strip() else None
@@ -263,11 +405,30 @@ def siro_lookup_order(
             "Hãy đề nghị khách kiểm tra lại mã đơn hoặc số điện thoại đặt hàng, không tự đoán.",
         )
 
+    # Cô lập phiên: nếu phiên đã xác định khách hàng, chặn truy cập đơn thuộc khách hàng khác
+    if allowed_customer_id:
+        allowed = allowed_customer_id.strip().upper()
+        owned = [o for o in matched if str(o.get("customer_id", "")).upper() == allowed]
+        if not owned:
+            return _error(
+                "access_denied_customer_mismatch",
+                "Đơn hàng hoặc số điện thoại này không thuộc tài khoản khách hàng của phiên hiện tại. "
+                "Vui lòng từ chối cung cấp thông tin đơn của người khác và yêu cầu xác thực đúng chủ đơn.",
+            )
+        matched = owned
+
+    summary_mode = len(matched) > 1
+    out_orders = [_summarize_order(o) for o in matched] if summary_mode else matched
     return {
         "ok": True,
-        "count": len(matched),
-        "orders": matched,
-        "message": f"Tìm thấy {len(matched)} đơn hàng.",
+        "count": len(out_orders),
+        "summary_mode": summary_mode,
+        "orders": out_orders,
+        "message": (
+            f"Tìm thấy {len(out_orders)} đơn hàng (tóm tắt; gọi lại với order_id cụ thể nếu cần xem chi tiết sản phẩm/địa chỉ)."
+            if summary_mode
+            else "Tìm thấy 1 đơn hàng."
+        ),
     }
 
 
@@ -277,6 +438,7 @@ def siro_lookup_inventory(
     limit: int = 5,
     *,
     inventory_file: Path = INVENTORY_FILE,
+    use_cache: bool = True,
 ) -> dict[str, Any]:
     q = (query or "").strip()
     if not q:
@@ -284,6 +446,13 @@ def siro_lookup_inventory(
             "empty_query",
             "Từ khoá tìm kiếm trống. Hãy truyền tên sản phẩm (vd: 'Keychron K2 Pro'), nhóm ('chuột') hoặc mã SKU ('KB-K2PRO').",
         )
+
+    clamped_limit = max(1, min(limit, 10))
+    cache_key = f"inv:{inventory_file.resolve()}:{_norm_text(q)}:{only_in_stock}:{clamped_limit}"
+    if use_cache:
+        cached = READ_ONLY_TOOL_CACHE.get(cache_key, inventory_file)
+        if cached is not None:
+            return cached
 
     inventory = _load_json(inventory_file)
     norm_q = _norm_text(q)
@@ -305,15 +474,19 @@ def siro_lookup_inventory(
             "(ví dụ: 'bàn phím', 'chuột', 'tai nghe', 'màn hình', 'SSD', 'hub').",
         )
 
-    sliced = matched[: max(1, min(limit, 10))]
-    return {
+    sliced = matched[:clamped_limit]
+    result = {
         "ok": True,
         "count": len(sliced),
         "total_matched": len(matched),
+        "catalog_size": len(inventory),
         "truncated": len(matched) > len(sliced),
         "items": sliced,
-        "message": f"Tìm thấy {len(matched)} sản phẩm (hiển thị {len(sliced)}).",
+        "message": f"Tìm thấy {len(matched)}/{len(inventory)} sản phẩm toàn kho (hiển thị {len(sliced)}).",
     }
+    if use_cache:
+        READ_ONLY_TOOL_CACHE.set(cache_key, inventory_file, result)
+    return result
 
 
 VALID_ISSUE_TYPES: tuple[TicketIssueType, ...] = (
@@ -334,6 +507,7 @@ def siro_create_ticket(
     *,
     orders_file: Path = ORDERS_FILE,
     tickets_file: Path = TICKETS_FILE,
+    allowed_customer_id: str | None = None,
 ) -> dict[str, Any]:
     oid = (order_id or "").strip().upper()
     if not ORDER_ID_PATTERN.fullmatch(oid):
@@ -389,36 +563,92 @@ def siro_create_ticket(
             f"Không tồn tại đơn hàng '{oid}' trong hệ thống. Hãy gọi siro_lookup_order kiểm tra trước khi tạo phiếu.",
         )
 
-    # Chống trùng tuyệt đối bằng idempotency_key
-    tickets = _load_json(tickets_file)
-    for existing in tickets:
-        if existing.get("idempotency_key") == idem:
-            return {
-                "ok": True,
-                "deduplicated": True,
-                "ticket": existing,
-                "message": f"Phiếu {existing['ticket_id']} đã tồn tại cho idempotency_key='{idem}' (không tạo trùng).",
-            }
+    if allowed_customer_id and str(order.get("customer_id", "")).upper() != allowed_customer_id.strip().upper():
+        return _error(
+            "access_denied_customer_mismatch",
+            f"Đơn hàng '{oid}' không thuộc khách hàng của phiên hiện tại. Không thể tạo phiếu thay người khác.",
+        )
 
-    ticket_id = f"TK-{len(tickets) + 1:04d}"
-    record = TicketRecord(
-        ticket_id=ticket_id,
-        order_id=oid,
-        issue_type=normalized_issue,  # type: ignore[arg-type]
-        note=clean_note,
-        phone=clean_phone or order.get("phone"),
-        idempotency_key=idem,
-        status="open",
-        created_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
-    ).model_dump()
+    # Chống trùng tuyệt đối bằng idempotency_key trong vùng file_lock (an toàn đa tiến trình)
+    with file_lock(tickets_file):
+        tickets = _load_json(tickets_file)
+        for existing in tickets:
+            if existing.get("idempotency_key") == idem:
+                return {
+                    "ok": True,
+                    "deduplicated": True,
+                    "ticket": existing,
+                    "message": f"Phiếu {existing['ticket_id']} đã tồn tại cho idempotency_key='{idem}' (không tạo trùng).",
+                }
 
-    tickets.append(record)
-    _save_json(tickets_file, tickets)
+        ticket_id = _next_ticket_id(tickets)
+        record = TicketRecord(
+            ticket_id=ticket_id,
+            order_id=oid,
+            issue_type=normalized_issue,  # type: ignore[arg-type]
+            note=clean_note,
+            phone=clean_phone or order.get("phone"),
+            idempotency_key=idem,
+            status="open",
+            created_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        ).model_dump()
+
+        tickets.append(record)
+        _save_json(tickets_file, tickets)
+        return {
+            "ok": True,
+            "deduplicated": False,
+            "ticket": record,
+            "message": f"Đã tạo phiếu hỗ trợ {ticket_id} cho đơn {oid}.",
+        }
+
+
+def siro_save_memory(
+    key: str,
+    value: str,
+    durable: bool = True,
+    *,
+    customer_id: str | None = None,
+    session_id: str = "agent-session",
+    record_date: str | None = None,
+    memory_store: CustomerMemoryStore | None = None,
+) -> dict[str, Any]:
+    """Lưu fact/sở thích bền vững cho đúng khách hàng hiện tại (mức tác dụng phụ 1)."""
+    if not customer_id or not customer_id.strip():
+        return _error(
+            "missing_customer_id",
+            "Chưa xác định được customer_id của phiên. Hãy hỏi mã đơn hàng hoặc số điện thoại để nhận diện khách trước khi lưu ghi nhớ.",
+        )
+
+    clean_key = (key or "").strip().lower()
+    clean_val = (value or "").strip()
+    if len(clean_key) < 2 or not clean_val:
+        return _error(
+            "invalid_memory_fact",
+            "Cần truyền key (tối thiểu 2 ký tự, vd: 'contact_preference') và value không rỗng.",
+        )
+
+    if not durable:
+        return {
+            "ok": True,
+            "saved": False,
+            "message": "Thông tin tạm thời (durable=false), đã bỏ qua theo chính sách quên có chủ đích.",
+        }
+
+    store = memory_store or CustomerMemoryStore()
+    rec = store.upsert_fact(
+        customer_id,
+        clean_key,
+        clean_val,
+        source=session_id,
+        record_date=record_date or DEFAULT_REFERENCE_DATE,
+        durable=True,
+    )
     return {
         "ok": True,
-        "deduplicated": False,
-        "ticket": record,
-        "message": f"Đã tạo phiếu hỗ trợ {ticket_id} cho đơn {oid}.",
+        "saved": True,
+        "record": rec,
+        "message": f"Đã lưu ghi nhớ '{clean_key}' cho khách {customer_id.strip().upper()}.",
     }
 
 
@@ -427,15 +657,27 @@ def siro_load_skill(
     resource_path: str | None = None,
     *,
     skills_dir: Path = DEFAULT_SKILLS_DIR,
+    use_cache: bool = True,
 ) -> dict[str, Any]:
-    return load_skill_content(skill_name, resource_path, skills_dir=skills_dir)
+    rel = (resource_path or "SKILL.md").strip()
+    target_hint = skills_dir / (skill_name or "").strip() / rel
+    cache_key = f"skill:{skills_dir.resolve()}:{skill_name}:{rel}"
+    if use_cache and target_hint.is_file():
+        cached = READ_ONLY_TOOL_CACHE.get(cache_key, target_hint)
+        if cached is not None:
+            return cached
+
+    result = load_skill_content(skill_name, resource_path, skills_dir=skills_dir)
+    if use_cache and result.get("ok") is True and target_hint.is_file():
+        READ_ONLY_TOOL_CACHE.set(cache_key, target_hint, result)
+    return result
 
 
 def siro_run_return_verifier(
     order_id: str,
     is_defect: bool = False,
     target_sku: str | None = None,
-    reference_date: str = "2026-12-18",
+    reference_date: str = DEFAULT_REFERENCE_DATE,
     check_ticket: bool = False,
     *,
     orders_file: Path = ORDERS_FILE,
@@ -470,13 +712,13 @@ TOOLS_SPEC: list[dict[str, Any]] = [
         "function": {
             "name": "siro_lookup_order",
             "description": (
-                "Tra cứu trạng thái, danh sách sản phẩm, mã vận đơn và ngày giao của đơn hàng SiroTech. "
-                "Dùng khi khách hỏi tiến độ đơn, lịch sử đơn hoặc cần kiểm tra đơn trước khi tạo phiếu. "
-                "KHÔNG dùng để kiểm tra tồn kho sản phẩm mới (dùng siro_lookup_inventory). "
-                "Đầu ra: JSON gồm {'ok', 'orders', 'count'}; tác dụng phụ mức 0 (chỉ đọc). "
-                "Ví dụ: {\"order_id\": \"DH-2026-001\"} hoặc {\"phone\": \"0900000001\"}."
+                "Tra trạng thái, sản phẩm, vận đơn và ngày giao của đơn SiroTech. "
+                "Dùng khi khách hỏi tiến độ đơn hoặc cần kiểm tra đơn trước khi tạo phiếu. "
+                "KHÔNG dùng để tra tồn kho mua mới (dùng siro_lookup_inventory). "
+                "Đầu ra: {'ok','orders','count'}; mức 0 (chỉ đọc). "
+                "Ví dụ: {\"order_id\":\"DH-2026-001\"} hoặc {\"phone\":\"0900000001\"}."
             ),
-            "parameters": LookupOrderInput.model_json_schema(),
+            "parameters": _compact_schema(LookupOrderInput),
         },
     },
     {
@@ -484,13 +726,13 @@ TOOLS_SPEC: list[dict[str, Any]] = [
         "function": {
             "name": "siro_lookup_inventory",
             "description": (
-                "Tìm kiếm sản phẩm, giá bán, thời hạn bảo hành và số lượng tồn kho tại SiroTech. "
-                "Dùng khi khách hỏi giá, tình trạng còn/hết hàng hoặc tư vấn sản phẩm trong danh mục. "
-                "KHÔNG dùng để tra trạng thái đơn đã đặt (dùng siro_lookup_order). "
-                "Đầu ra: JSON tối đa 10 mục gồm {'ok', 'items', 'truncated'}; tác dụng phụ mức 0 (chỉ đọc). "
-                "Ví dụ: {\"query\": \"Keychron K2 Pro\", \"only_in_stock\": true}."
+                "Tìm sản phẩm, giá, bảo hành và tồn kho SiroTech. "
+                "Dùng khi khách hỏi giá, còn/hết hàng hoặc tư vấn sản phẩm. "
+                "KHÔNG dùng để tra đơn đã đặt (dùng siro_lookup_order). "
+                "Đầu ra: tối đa 10 mục {'ok','items','truncated'}; mức 0 (chỉ đọc). "
+                "Ví dụ: {\"query\":\"Keychron K2 Pro\",\"only_in_stock\":true}."
             ),
-            "parameters": LookupInventoryInput.model_json_schema(),
+            "parameters": _compact_schema(LookupInventoryInput),
         },
     },
     {
@@ -498,13 +740,27 @@ TOOLS_SPEC: list[dict[str, Any]] = [
         "function": {
             "name": "siro_create_ticket",
             "description": (
-                "Tạo phiếu hỗ trợ khách hàng (đổi trả, bảo hành, huỷ/đổi đơn, giao chậm, khiếu nại) cho một đơn hàng đã tồn tại. "
-                "Dùng SAU KHI đã kiểm tra đơn bằng siro_lookup_order và khách đã xác nhận đủ lý do. "
-                "KHÔNG dùng để thực hiện hoàn tiền trực tiếp (hoàn tiền là thao tác mức 3 cần quản lý duyệt). "
-                "Đầu ra: JSON {'ok', 'ticket', 'deduplicated'}; tác dụng phụ mức 2 (ghi hoàn tác được, chống trùng bằng idempotency_key). "
-                "Ví dụ: {\"order_id\": \"DH-2026-002\", \"issue_type\": \"bao_hanh\", \"note\": \"Tai nghe mất kết nối bluetooth\", \"idempotency_key\": \"req-DH-2026-002-bh\"}."
+                "Tạo phiếu hỗ trợ (doi_tra, bao_hanh, huy_doi_don, giao_cham, khieu_nai) cho đơn tồn tại. "
+                "Dùng SAU KHI đã kiểm tra đơn bằng siro_lookup_order và có đủ lý do. "
+                "KHÔNG dùng cho hoàn tiền (mức 3 cần quản lý duyệt). "
+                "Đầu ra: {'ok','ticket','deduplicated'}; mức 2 (chống trùng idempotency_key). "
+                "Ví dụ: {\"order_id\":\"DH-2026-002\",\"issue_type\":\"bao_hanh\",\"note\":\"Lỗi bluetooth\",\"idempotency_key\":\"req-DH-2026-002-bh\"}."
             ),
-            "parameters": CreateTicketInput.model_json_schema(),
+            "parameters": _compact_schema(CreateTicketInput),
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "siro_save_memory",
+            "description": (
+                "Lưu sở thích/fact bền vững của khách hiện tại cho phiên sau. "
+                "Dùng khi khách yêu cầu nhớ thông tin dài hạn (giờ liên hệ, OS, ngân sách). "
+                "KHÔNG dùng cho trạng thái tạm thời hoặc mật khẩu/dữ liệu nhạy cảm. "
+                "Đầu ra: {'ok','saved','record'}; mức 1 (ghi mềm). "
+                "Ví dụ: {\"key\":\"contact_preference\",\"value\":\"Gọi sau 19h\",\"durable\":true}."
+            ),
+            "parameters": _compact_schema(SaveMemoryInput),
         },
     },
     {
@@ -512,13 +768,13 @@ TOOLS_SPEC: list[dict[str, Any]] = [
         "function": {
             "name": "siro_load_skill",
             "description": (
-                "Đọc nội dung SKILL.md hoặc tài liệu tham khảo (references/) của một Skill theo Progressive Disclosure. "
-                "Dùng khi yêu cầu khách khớp mô tả của một skill trong <available_skills> (vd đổi trả, bảo hành). "
-                "KHÔNG dùng để đọc dữ liệu đơn hàng, tồn kho hay file ngoài thư mục skills/. "
-                "Đầu ra: JSON {'ok', 'skill', 'path', 'content'}; tác dụng phụ mức 0 (chỉ đọc). "
-                "Ví dụ: {\"skill_name\": \"doi-tra-bao-hanh\"} hoặc {\"skill_name\": \"doi-tra-bao-hanh\", \"resource_path\": \"references/return-policy.md\"}."
+                "Đọc SKILL.md hoặc references/ của một Skill theo Progressive Disclosure. "
+                "Dùng khi yêu cầu khớp skill trong <available_skills> (vd đổi trả, bảo hành). "
+                "KHÔNG dùng để đọc đơn hàng, tồn kho hay file ngoài skills/. "
+                "Đầu ra: {'ok','skill','path','content'}; mức 0 (chỉ đọc). "
+                "Ví dụ: {\"skill_name\":\"doi-tra-bao-hanh\"}."
             ),
-            "parameters": LoadSkillInput.model_json_schema(),
+            "parameters": _compact_schema(LoadSkillInput),
         },
     },
     {
@@ -526,14 +782,13 @@ TOOLS_SPEC: list[dict[str, Any]] = [
         "function": {
             "name": "siro_run_return_verifier",
             "description": (
-                "Chạy script xác định verify_return.py để kiểm điều kiện đổi trả/bảo hành, tính phí mở hộp 5%, "
-                "chênh lệch đổi mẫu và xác minh DoD ticket trong data/tickets.json. "
-                "Dùng trong quy trình của skill doi-tra-bao-hanh thay cho việc tự tính nhẩm. "
-                "KHÔNG dùng để tạo phiếu (dùng siro_create_ticket) hay tra tồn kho chung (dùng siro_lookup_inventory). "
-                "Đầu ra: JSON {'ok', 'verdict', 'eligible', 'restocking_fee_vnd', 'customer_pays_vnd', 'failures'}; tác dụng phụ mức 0 (chỉ đọc). "
-                "Ví dụ: {\"order_id\": \"DH-2026-006\", \"is_defect\": false, \"target_sku\": \"KB-K8PRO\", \"check_ticket\": false}."
+                "Chạy verify_return.py kiểm điều kiện đổi trả/bảo hành, tính phí 5%/chênh lệch và kiểm DoD ticket. "
+                "Dùng trong skill doi-tra-bao-hanh thay cho tự tính nhẩm. "
+                "KHÔNG dùng để tạo phiếu hay tra tồn kho chung. "
+                "Đầu ra: {'ok','verdict','eligible','restocking_fee_vnd','customer_pays_vnd','failures'}; mức 0. "
+                "Ví dụ: {\"order_id\":\"DH-2026-006\",\"is_defect\":false,\"target_sku\":\"KB-K8PRO\",\"check_ticket\":false}."
             ),
-            "parameters": RunReturnVerifierInput.model_json_schema(),
+            "parameters": _compact_schema(RunReturnVerifierInput),
         },
     },
 ]
@@ -542,6 +797,7 @@ TOOL_HANDLERS: dict[str, Callable[..., dict[str, Any]]] = {
     "siro_lookup_order": siro_lookup_order,
     "siro_lookup_inventory": siro_lookup_inventory,
     "siro_create_ticket": siro_create_ticket,
+    "siro_save_memory": siro_save_memory,
     "siro_load_skill": siro_load_skill,
     "siro_run_return_verifier": siro_run_return_verifier,
 }
@@ -555,6 +811,10 @@ def execute_tool(
     inventory_file: Path = INVENTORY_FILE,
     tickets_file: Path = TICKETS_FILE,
     skills_dir: Path = DEFAULT_SKILLS_DIR,
+    memory_store: CustomerMemoryStore | None = None,
+    customer_id: str | None = None,
+    allowed_customer_id: str | None = None,
+    session_id: str = "agent-session",
 ) -> dict[str, Any]:
     """Thực thi Tool trong allowlist; không bao giờ ném exception thô làm chết vòng lặp."""
     if tool_name not in TOOL_HANDLERS:
@@ -583,6 +843,7 @@ def execute_tool(
                 order_id=data.order_id,
                 phone=data.phone,
                 orders_file=orders_file,
+                allowed_customer_id=allowed_customer_id,
             )
         if tool_name == "siro_lookup_inventory":
             data = LookupInventoryInput.model_validate(parsed)
@@ -602,6 +863,17 @@ def execute_tool(
                 phone=data.phone,
                 orders_file=orders_file,
                 tickets_file=tickets_file,
+                allowed_customer_id=allowed_customer_id,
+            )
+        if tool_name == "siro_save_memory":
+            data = SaveMemoryInput.model_validate(parsed)
+            return siro_save_memory(
+                key=data.key,
+                value=data.value,
+                durable=data.durable,
+                customer_id=customer_id,
+                session_id=session_id,
+                memory_store=memory_store,
             )
         if tool_name == "siro_load_skill":
             data = LoadSkillInput.model_validate(parsed)
@@ -625,4 +897,49 @@ def execute_tool(
         return _error(
             "schema_validation_error",
             f"Tham số cho {tool_name} sai schema: {err.errors()[0]['msg']}. Kiểm tra lại tên trường và kiểu dữ liệu rồi gọi lại.",
+        )
+
+
+class ToolExecutor(Protocol):
+    """Giao diện trừu tượng để Agent gọi Tool (Local hoặc MCP Client ở Chặng 2)."""
+
+    def execute(self, tool_name: str, arguments: dict[str, Any] | str) -> dict[str, Any]: ...
+
+
+class LocalToolExecutor:
+    """Bộ thực thi Tool cục bộ gắn sẵn ngữ cảnh file dữ liệu và cô lập khách hàng."""
+
+    def __init__(
+        self,
+        *,
+        orders_file: Path = ORDERS_FILE,
+        inventory_file: Path = INVENTORY_FILE,
+        tickets_file: Path = TICKETS_FILE,
+        skills_dir: Path = DEFAULT_SKILLS_DIR,
+        memory_store: CustomerMemoryStore | None = None,
+        customer_id: str | None = None,
+        allowed_customer_id: str | None = None,
+        session_id: str = "agent-session",
+    ) -> None:
+        self.orders_file = orders_file
+        self.inventory_file = inventory_file
+        self.tickets_file = tickets_file
+        self.skills_dir = skills_dir
+        self.memory_store = memory_store
+        self.customer_id = customer_id
+        self.allowed_customer_id = allowed_customer_id
+        self.session_id = session_id
+
+    def execute(self, tool_name: str, arguments: dict[str, Any] | str) -> dict[str, Any]:
+        return execute_tool(
+            tool_name,
+            arguments,
+            orders_file=self.orders_file,
+            inventory_file=self.inventory_file,
+            tickets_file=self.tickets_file,
+            skills_dir=self.skills_dir,
+            memory_store=self.memory_store,
+            customer_id=self.customer_id,
+            allowed_customer_id=self.allowed_customer_id,
+            session_id=self.session_id,
         )
