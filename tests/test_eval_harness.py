@@ -39,3 +39,35 @@ def test_eval_runner_offline_k3_passes_and_resets_fixtures(tmp_path):
     # Mỗi trial đều tạo file trace JSONL riêng
     traces = list((tmp_path / "eval_traces").glob("*.jsonl"))
     assert len(traces) == 30
+
+
+def test_compare_eval_reports_detects_improvement_and_regression(tmp_path):
+    from eval.run_eval import compare_eval_reports
+
+    base = {
+        "k": 3,
+        "pass_pow_3": 0.5,
+        "cases": [
+            {"id": "c1", "passed_trials": 2, "pass_pow_k": 0.2963},
+            {"id": "c2", "passed_trials": 3, "pass_pow_k": 1.0},
+        ],
+    }
+    after = {
+        "k": 3,
+        "pass_pow_3": 1.0,
+        "cases": [
+            {"id": "c1", "passed_trials": 3, "pass_pow_k": 1.0},
+            {"id": "c2", "passed_trials": 3, "pass_pow_k": 1.0},
+        ],
+    }
+    p_base = tmp_path / "base.json"
+    p_after = tmp_path / "after.json"
+    p_diff = tmp_path / "diff.md"
+    p_base.write_text(json.dumps(base), encoding="utf-8")
+    p_after.write_text(json.dumps(after), encoding="utf-8")
+
+    diff = compare_eval_reports(p_base, p_after, out_md=p_diff)
+    assert diff["improved"] == ["c1"]
+    assert diff["regressed"] == []
+    assert diff["has_regression"] is False
+    assert p_diff.exists()

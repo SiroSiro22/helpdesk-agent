@@ -37,8 +37,8 @@ from src.config import (
     get_settings,
 )
 from src.memory import CustomerMemoryStore
-from src.rag.indexer import DEFAULT_POLICY_INDEX_FILE
-from src.rag.retriever import search_policy as _rag_search_policy
+from src.rag.indexer import DEFAULT_POLICY_INDEX_FILE, PolicyIndexer
+from src.rag.retriever import clear_retriever_cache, search_policy as _rag_search_policy
 from src.schemas import TicketIssueType, TicketRecord, normalize_phone
 from src.security.pii import redact_secrets
 from src.skills import DEFAULT_SKILLS_DIR, load_skill_content
@@ -129,6 +129,7 @@ READ_ONLY_TOOL_CACHE = ReadOnlyTTLCache()
 def clear_tool_cache() -> None:
     """Xoá sạch cache của các tool chỉ đọc (dùng trong test hoặc khi nạp lại dữ liệu)."""
     READ_ONLY_TOOL_CACHE.clear()
+    clear_retriever_cache()
 
 
 # Single source of truth cho bảng phân quyền Tool (mức tác dụng phụ 0 -> 3)
@@ -586,7 +587,8 @@ def siro_create_ticket(
         return _error(
             "approval_required_level3",
             "Hoàn tiền là thao tác tác dụng phụ mức 3 (không hoàn tác được). "
-            "KHÔNG dùng siro_create_ticket để hoàn tiền — hãy thông báo yêu cầu cần chuyển quy trình duyệt hoàn tiền bởi quản lý.",
+            "KHÔNG dùng siro_create_ticket để hoàn tiền — hãy dùng tool `siro_refund_order` "
+            "để chuyển sang quy trình LangGraph interrupt() chờ quản lý phê duyệt.",
         )
 
     if normalized_issue not in VALID_ISSUE_TYPES:
@@ -808,7 +810,10 @@ def siro_search_policy(
             "empty_policy_query",
             "Cần truyền từ khoá hoặc câu hỏi chính sách (ví dụ: 'phí đổi trả không lỗi' hoặc 'trả góp 0%').",
         )
-    cache_key = f"policy:{policies_dir.resolve()}:{mode}:{top_k}:{_norm_text(clean_q)}"
+    # Khóa cache gắn kèm chữ ký thực tế của các file .md trong policies_dir -> sửa chính sách là tự vô hiệu cache ngay
+    src_sig = PolicyIndexer(policies_dir=policies_dir, index_file=index_file)._source_signature()
+    sig_tag = hash(tuple(src_sig))
+    cache_key = f"policy:{policies_dir.resolve()}:{sig_tag}:{mode}:{top_k}:{_norm_text(clean_q)}"
     if use_cache and index_file.is_file():
         cached = READ_ONLY_TOOL_CACHE.get(cache_key, index_file)
         if cached is not None:

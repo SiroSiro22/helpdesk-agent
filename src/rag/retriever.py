@@ -16,9 +16,11 @@ from pathlib import Path
 from typing import Any, Literal
 
 from src.config.settings import POLICIES_DIR
-from src.rag.indexer import DEFAULT_POLICY_INDEX_FILE, load_policy_chunks
+from src.rag.indexer import DEFAULT_POLICY_INDEX_FILE, PolicyIndexer, load_policy_chunks
 
 SearchMode = Literal["hybrid", "bm25", "vector"]
+
+_RETRIEVER_CACHE: dict[tuple[str, str], tuple[tuple[tuple[str, int, int], ...], HybridPolicyRetriever]] = {}
 
 _TOKEN_RE = re.compile(r"[0-9a-zA-ZÀ-ỹđĐ_%-]+")
 
@@ -318,6 +320,11 @@ class HybridPolicyRetriever:
         }
 
 
+def clear_retriever_cache() -> None:
+    """Xoá cache retriever trong tiến trình (hữu ích khi test hoặc nạp lại kho chính sách)."""
+    _RETRIEVER_CACHE.clear()
+
+
 def search_policy(
     query: str,
     top_k: int = 3,
@@ -327,6 +334,14 @@ def search_policy(
     index_file: Path = DEFAULT_POLICY_INDEX_FILE,
 ) -> dict[str, Any]:
     """Hợp đồng hàm công khai của module src/rag/: tìm đoạn chính sách SiroTech kèm mã [doc_id#n]."""
-    chunks = load_policy_chunks(policies_dir=policies_dir, index_file=index_file)
-    retriever = HybridPolicyRetriever(chunks)
+    indexer = PolicyIndexer(policies_dir=policies_dir, index_file=index_file)
+    sig = tuple(indexer._source_signature())
+    cache_key = (str(policies_dir.resolve()), str(index_file.resolve()))
+    cached = _RETRIEVER_CACHE.get(cache_key)
+    if cached is not None and cached[0] == sig and index_file.is_file():
+        retriever = cached[1]
+    else:
+        chunks = indexer.load_active_chunks()
+        retriever = HybridPolicyRetriever(chunks)
+        _RETRIEVER_CACHE[cache_key] = (sig, retriever)
     return retriever.search(query, top_k=top_k, mode=mode)

@@ -199,3 +199,76 @@ def test_helpdesk_session_pauses_at_awaiting_approval_and_resumes(tmp_path):
     assert outcome["status"] == "approved"
     assert session.pending_approval is None
     assert len(json.loads(refunds_file.read_text(encoding="utf-8"))) == 1
+
+
+def test_refund_workflow_includes_policy_warnings_and_handles_multi_tool_batch(tmp_path):
+    refunds_file = tmp_path / "refunds.json"
+    cp_db = tmp_path / "checkpoints.db"
+
+    # DH-2026-007 giao ngày 2026-11-28 -> quá hạn 7 ngày so với 2026-12-18 + giá > 500k
+    started = start_refund_workflow(
+        order_id="DH-2026-007",
+        amount_vnd=2_690_000,
+        reason="Khách yêu cầu hoàn tiền sau khi nhận hàng",
+        idempotency_key="refund-007-warn",
+        refunds_file=refunds_file,
+        checkpoint_db=cp_db,
+        reference_date="2026-12-18",
+    )
+    assert started["status"] == "awaiting_approval"
+    req = started["approval_request"]
+    assert req["days_since_delivery"] == 20
+    assert any("7 ngày" in w for w in req["policy_warnings"])
+    assert any("500.000đ" in w for w in req["policy_warnings"])
+
+    # Khi LLM trả 2 tool_call trong 1 bước ([siro_refund_order, siro_lookup_order]), mọi tool_call_id phải có role='tool'
+    mem_store = CustomerMemoryStore(tmp_path / "memory.json")
+    batch_resp = SimpleNamespace(
+        choices=[
+            SimpleNamespace(
+                finish_reason="tool_calls",
+                message=SimpleNamespace(
+                    content="",
+                    tool_calls=[
+                        SimpleNamespace(
+                            id="call_rf_batch_1",
+                            function=SimpleNamespace(
+                                name="siro_refund_order",
+                                arguments=json.dumps(
+                                    {
+                                        "order_id": "DH-2026-002",
+                                        "amount_vnd": 3_190_000,
+                                        "reason": "Lỗi bluetooth trong hạn 7 ngày",
+                                        "idempotency_key": "refund-batch-002",
+                                    }
+                                ),
+                            ),
+                        ),
+                        SimpleNamespace(
+                            id="call_rf_batch_2",
+                            function=SimpleNamespace(
+                                name="siro_lookup_order",
+                                arguments=json.dumps({"order_id": "DH-2026-002"}),
+                            ),
+                        ),
+                    ],
+                ),
+            )
+        ],
+        usage=SimpleNamespace(prompt_tokens=100, completion_tokens=30),
+    )
+    fake_client = SimpleNamespace(
+        chat=SimpleNamespace(completions=SimpleNamespace(create=lambda **_: batch_resp))
+    )
+    session = HelpdeskSession(
+        session_id="sess-batch",
+        customer_id="KH-002",
+        memory_store=mem_store,
+        client=fake_client,
+        refunds_file=refunds_file,
+        checkpoint_db=cp_db,
+    )
+    res = session.send("Hoàn tiền đơn DH-2026-002", classify_first=False)
+    assert res.stop_reason == "awaiting_approval"
+    tool_msg_ids = [m["tool_call_id"] for m in res.messages if m.get("role") == "tool"]
+    assert tool_msg_ids == ["call_rf_batch_1", "call_rf_batch_2"]

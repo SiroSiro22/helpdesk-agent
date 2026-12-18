@@ -44,7 +44,7 @@ from src.config import (
 )
 from src.memory import CustomerMemoryStore, relevant_keys_for_intent
 from src.observability.audit_log import AuditLogger, write_trace_jsonl
-from src.rag.citation import verify_citations
+from src.rag.citation import CITATION_RE, verify_citations
 from src.rag.indexer import DEFAULT_POLICY_INDEX_FILE
 from src.schemas import IntentClassification
 from src.tools import (
@@ -456,6 +456,7 @@ def run_helpdesk_agent(
     rag_has_evidence: bool | None = None
     pending_approval: dict[str, Any] | None = None
     citation_check: dict[str, Any] | None = None
+    citation_repair_used = False
 
     has_prior_user_turns = bool(
         conversation_history and any(m.get("role") == "user" for m in conversation_history)
@@ -639,6 +640,53 @@ def run_helpdesk_agent(
                     abstained=citation_check["abstained"],
                     reasons=citation_check["reasons"],
                 )
+                if not citation_check["passed"] and stop_reason == "completed":
+                    if not rag_has_evidence:
+                        # Out-of-scope: cưỡng chế Escape Hatch xác định, tuyệt đối không bịa chính sách/citation
+                        final_text = (
+                            "Xin lỗi bạn, hiện không có thông tin về nội dung này trong tài liệu chính sách của SiroTech. "
+                            "Bạn vui lòng liên hệ hotline **1900-0000** hoặc email `support@sirotech.example` "
+                            "để nhân viên hỗ trợ trực tiếp."
+                        )
+                        messages[-1]["content"] = final_text
+                        citation_check = verify_citations(
+                            final_text,
+                            retrieved_chunks,
+                            has_relevant_evidence=False,
+                        )
+                        audit.record("citation_repaired", step=step, mode="escape_hatch_enforced", passed=citation_check["passed"])
+                    elif not citation_repair_used and step < max_steps:
+                        # Cho phép tối đa 1 lượt tự sửa trích dẫn bằng phản hồi cụ thể từ Citation Verifier
+                        citation_repair_used = True
+                        valid_tags = ", ".join(f"[{c['id']}]" for c in retrieved_chunks if c.get("id"))
+                        repair_msg = (
+                            "Kiểm chứng trích dẫn thất bại: "
+                            + "; ".join(citation_check["reasons"])
+                            + f" Chỉ được dùng đúng các mã có trong dữ liệu đã tra cứu: {valid_tags}. "
+                            "Hãy viết lại câu trả lời ngắn gọn, chính xác và gắn đúng mã [doc_id#n]."
+                        )
+                        messages.append({"role": "user", "content": repair_msg})
+                        audit.record("citation_repair_requested", step=step, valid_tags=valid_tags)
+                        continue
+                    else:
+                        # Fallback xác định: gỡ mọi mã bịa và gắn nguồn hợp lệ từ chunks đã truy xuất
+                        valid_ids_pool = {c["id"] for c in retrieved_chunks if c.get("id")}
+                        cleaned = CITATION_RE.sub(
+                            lambda m: m.group(0) if m.group(1) in valid_ids_pool else "",
+                            final_text,
+                        ).strip()
+                        recheck = verify_citations(cleaned, retrieved_chunks, has_relevant_evidence=True)
+                        if not recheck["valid_ids"] and retrieved_chunks:
+                            top_tags = " ".join(f"[{c['id']}]" for c in retrieved_chunks[:2] if c.get("id"))
+                            cleaned = f"{cleaned}\n\nNguồn tham khảo: {top_tags}"
+                        final_text = cleaned
+                        messages[-1]["content"] = final_text
+                        citation_check = verify_citations(
+                            final_text,
+                            retrieved_chunks,
+                            has_relevant_evidence=True,
+                        )
+                        audit.record("citation_repaired", step=step, mode="deterministic_sanitize", passed=citation_check["passed"])
             if (
                 stop_reason == "completed"
                 and can_use_shared_cache
@@ -655,7 +703,7 @@ def run_helpdesk_agent(
             )
             return finalize(final_text, stop_reason, step)
 
-        for call in msg.tool_calls:
+        for call_idx, call in enumerate(msg.tool_calls):
             if time.monotonic() > deadline:
                 reason = f"Vượt quá thời gian xử lý tối đa ({effective_timeout}s) trước khi gọi tool."
                 audit.record("timeout_exceeded", step=step, detail=reason)
@@ -723,6 +771,20 @@ def run_helpdesk_agent(
                 rag_has_evidence = bool(ev) if rag_has_evidence is None else (rag_has_evidence or bool(ev))
 
             if fn_name == "siro_refund_order" and obs_dict.get("status") == "awaiting_approval":
+                # Đảm bảo mọi tool_call anh em trong cùng batch đều có role='tool' khớp tool_call_id (tránh HTTP 400 ở lượt sau)
+                for deferred_call in msg.tool_calls[call_idx + 1 :]:
+                    deferred_payload = {
+                        "ok": False,
+                        "error": "deferred_awaiting_approval",
+                        "hint": "Phiên đang tạm dừng tại cổng phê duyệt quản lý (interrupt) cho yêu cầu hoàn tiền.",
+                    }
+                    messages.append(
+                        {
+                            "role": "tool",
+                            "tool_call_id": deferred_call.id,
+                            "content": json.dumps(deferred_payload, ensure_ascii=False),
+                        }
+                    )
                 pending_approval = obs_dict
                 wait_msg = str(
                     obs_dict.get("message")

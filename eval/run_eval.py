@@ -424,6 +424,85 @@ def run_eval_suite(
     return report
 
 
+def compare_eval_reports(
+    baseline_path: Path,
+    after_path: Path,
+    *,
+    out_md: Path | None = None,
+) -> dict[str, Any]:
+    """So sánh kết quả Baseline vs After theo từng case và phát hiện Regression (Rubric +0.5đ)."""
+    base = json.loads(baseline_path.read_text(encoding="utf-8"))
+    after = json.loads(after_path.read_text(encoding="utf-8"))
+    k_base = int(base.get("k", 3))
+    k_after = int(after.get("k", 3))
+
+    base_map = {c["id"]: c for c in base.get("cases", [])}
+    after_map = {c["id"]: c for c in after.get("cases", [])}
+    all_ids = sorted(set(base_map) | set(after_map))
+
+    improved: list[str] = []
+    regressed: list[str] = []
+    unchanged: list[str] = []
+    rows: list[dict[str, Any]] = []
+
+    for cid in all_ids:
+        b = base_map.get(cid, {})
+        a = after_map.get(cid, {})
+        b_pass = float(b.get("pass_pow_k", 0.0))
+        a_pass = float(a.get("pass_pow_k", 0.0))
+        delta = round(a_pass - b_pass, 4)
+        if delta > 0:
+            status = "IMPROVED"
+            improved.append(cid)
+        elif delta < 0:
+            status = "REGRESSION"
+            regressed.append(cid)
+        else:
+            status = "UNCHANGED"
+            unchanged.append(cid)
+        rows.append(
+            {
+                "id": cid,
+                "baseline_passed": f"{b.get('passed_trials', 0)}/{k_base}",
+                "after_passed": f"{a.get('passed_trials', 0)}/{k_after}",
+                "baseline_pass_pow_k": b_pass,
+                "after_pass_pow_k": a_pass,
+                "delta": delta,
+                "status": status,
+            }
+        )
+
+    md_lines = [
+        "# So sánh Eval: Baseline vs After (Kiểm tra Regression)",
+        "",
+        f"- **Baseline:** `{baseline_path}` (pass^{k_base} = **{base.get(f'pass_pow_{k_base}', 0):.1%}**)",
+        f"- **After:** `{after_path}` (pass^{k_after} = **{after.get(f'pass_pow_{k_after}', 0):.1%}**)",
+        f"- **Cải thiện:** `{len(improved)}` case · **Giữ nguyên:** `{len(unchanged)}` case · **Regression:** `{len(regressed)}` case",
+        "",
+        "| Case ID | Baseline | After | Delta pass^k | Trạng thái |",
+        "|---|---:|---:|---:|---|",
+    ]
+    for r in rows:
+        md_lines.append(
+            f"| `{r['id']}` | {r['baseline_passed']} ({r['baseline_pass_pow_k']:.0%}) | "
+            f"{r['after_passed']} ({r['after_pass_pow_k']:.0%}) | {r['delta']:+.0%} | **{r['status']}** |"
+        )
+    md_lines.append("")
+    md_text = "\n".join(md_lines)
+    if out_md is not None:
+        out_md.parent.mkdir(parents=True, exist_ok=True)
+        out_md.write_text(md_text, encoding="utf-8")
+
+    return {
+        "improved": improved,
+        "regressed": regressed,
+        "unchanged": unchanged,
+        "has_regression": len(regressed) > 0,
+        "rows": rows,
+        "markdown": md_text,
+    }
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Chạy bộ Eval 10 case (k >= 3) cho SiroTech Helpdesk Agent.")
     parser.add_argument("--mode", choices=["offline", "live"], default="offline")
@@ -431,7 +510,15 @@ def main() -> int:
     parser.add_argument("--cases", type=Path, default=DEFAULT_CASES_FILE)
     parser.add_argument("--out-json", type=Path, default=DEFAULT_JSON_OUT)
     parser.add_argument("--out-md", type=Path, default=DEFAULT_MD_OUT)
+    parser.add_argument("--compare", nargs=2, metavar=("BASELINE_JSON", "AFTER_JSON"), default=None)
+    parser.add_argument("--diff-md", type=Path, default=RUNS_DIR / "eval_diff.md")
     args = parser.parse_args()
+
+    if args.compare:
+        diff = compare_eval_reports(Path(args.compare[0]), Path(args.compare[1]), out_md=args.diff_md)
+        print(diff["markdown"])
+        print(f"Saved diff -> {args.diff_md}")
+        return 1 if diff["has_regression"] else 0
 
     if args.k < 3:
         print("[Cảnh báo] Yêu cầu đồ án khuyến nghị k >= 3 để đo độ ổn định pass^k.")

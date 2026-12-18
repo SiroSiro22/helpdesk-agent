@@ -13,7 +13,7 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any, TypedDict
 
@@ -25,6 +25,7 @@ from src.config.settings import (
     DATA_DIR,
     DEFAULT_AUDIT_LOG_FILE,
     DEFAULT_REFERENCE_DATE,
+    INVENTORY_FILE,
     ORDERS_FILE,
     REFUNDS_FILE,
 )
@@ -200,6 +201,32 @@ def _validate_refund_node(state: RefundWorkflowState) -> dict[str, Any]:
                 "message": f"Yêu cầu hoàn tiền với idempotency_key='{idem_key}' đã được ghi nhận trước đó ({rec.get('refund_id')}).",
             }
 
+    # Kiểm tra các yếu tố chính sách (quá hạn 7 ngày, hàng xả kho, giá trị > 500k) để hiển thị cho quản lý tại interrupt()
+    policy_warnings: list[str] = []
+    days_since_delivery: int | None = None
+    delivered_at = order.get("delivered_at")
+    ref_date_str = state.get("reference_date") or DEFAULT_REFERENCE_DATE
+    if delivered_at:
+        try:
+            d_del = date.fromisoformat(str(delivered_at)[:10])
+            d_ref = date.fromisoformat(str(ref_date_str)[:10])
+            days_since_delivery = (d_ref - d_del).days
+            if days_since_delivery > 7:
+                policy_warnings.append(
+                    f"Đơn đã giao {days_since_delivery} ngày (> 7 ngày theo pol_refund#1)."
+                )
+        except ValueError:
+            pass
+
+    inventory_items = _load_json_list(INVENTORY_FILE)
+    clearance_skus = {str(it.get("sku", "")).upper() for it in inventory_items if it.get("is_clearance")}
+    order_skus = {str(it.get("sku", "")).upper() for it in (order.get("items") or [])}
+    is_clearance_order = bool(order_skus & clearance_skus)
+    if is_clearance_order:
+        policy_warnings.append("Đơn có sản phẩm trưng bày xả kho (is_clearance=true, chỉ bảo hành lỗi kỹ thuật).")
+    if req_amount > 500_000:
+        policy_warnings.append("Đơn hoàn trên 500.000đ bắt buộc quản lý trực ca xác nhận (pol_refund#2).")
+
     payload = {
         "action": "siro_refund_order",
         "side_effect_level": 3,
@@ -212,7 +239,10 @@ def _validate_refund_node(state: RefundWorkflowState) -> dict[str, Any]:
         "refund_amount_vnd": req_amount,
         "reason": reason,
         "idempotency_key": idem_key,
+        "days_since_delivery": days_since_delivery,
+        "is_clearance_order": is_clearance_order,
         "requires_manager_signoff": req_amount > 500_000,
+        "policy_warnings": policy_warnings,
         "policy_ref": "pol_refund#2",
     }
     return {

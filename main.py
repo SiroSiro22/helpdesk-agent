@@ -18,6 +18,7 @@ from src.cache_manager import FAQResponseCache
 from src.config import SESSIONS_DB_FILE, WELCOME_GREETING, get_settings
 from src.memory import CustomerMemoryStore
 from src.session_store import SessionStore, StoredSession
+from src.workflows import get_pending_refund_approval
 
 
 def _print_help() -> None:
@@ -28,6 +29,9 @@ def _print_help() -> None:
         "  /switch <tên_hoặc_mã>    Chuyển sang phiên cũ để tiếp tục chat\n"
         "  /delete <tên_hoặc_mã>    Xóa 1 phiên cũ theo tên phiên hoặc mã phiên\n"
         "  /memory                  Xem các fact đã ghi nhớ của khách hàng hiện tại\n"
+        "  /pending                 Xem yêu cầu hoàn tiền đang chờ duyệt (interrupt)\n"
+        "  /approve [ghi_chú]       Phê duyệt yêu cầu hoàn tiền đang chờ của phiên\n"
+        "  /reject [lý_do]          Từ chối yêu cầu hoàn tiền đang chờ của phiên\n"
         "  /stats                   Xem thống kê phiên, token và Prompt Cache\n"
         "  /help                    Xem danh sách lệnh\n"
         "  /exit                    Thoát chương trình\n"
@@ -66,6 +70,11 @@ def _restore_helpdesk_session(
         t.total_cached_tokens = int(stored.stats.get("total_cached_tokens", 0))
         t.prefix_invalidations = int(stored.stats.get("prefix_invalidations", 0))
         t.keep_warm_pings_sent = int(stored.stats.get("keep_warm_pings_sent", 0))
+        saved_pending = stored.stats.get("pending_approval")
+        if isinstance(saved_pending, dict) and saved_pending.get("thread_id"):
+            cp_db = Path(saved_pending.get("checkpoint_db") or session.checkpoint_db)
+            if get_pending_refund_approval(saved_pending["thread_id"], checkpoint_db=cp_db) is not None:
+                session.pending_approval = saved_pending
     return session
 
 
@@ -253,6 +262,41 @@ def main() -> int:
                     print(f"  - {f['key']}: {f['value']} (source={f['source']}, date={f['date']})")
             continue
 
+        if cmd == "/pending":
+            if not session.pending_approval:
+                print("[Pending] Phiên này hiện không có yêu cầu hoàn tiền nào đang chờ duyệt.")
+            else:
+                print("[Pending — LangGraph interrupt()]")
+                print(json.dumps(session.pending_approval.get("approval_request") or session.pending_approval, ensure_ascii=False, indent=2))
+                print("Dùng `/approve [ghi_chú]` để duyệt hoặc `/reject [lý_do]` để từ chối.")
+            continue
+
+        if cmd in {"/approve", "/reject"}:
+            if not session.pending_approval:
+                print("[Lỗi] Không có yêu cầu hoàn tiền nào đang chờ duyệt trong phiên này.")
+                continue
+            approved = cmd == "/approve"
+            outcome = session.resolve_refund_approval(approved=approved, approver="manager-cli", note=arg)
+            label = "KẾT QUẢ DUYỆT" if approved else "KẾT QUẢ TỪ CHỐI"
+            print(f"[{label}] {outcome.get('message') or outcome}")
+            t = session.cache_telemetry
+            session_store.save_session(
+                session_id=session.session_id,
+                customer_id=session.customer_id,
+                history=session.history,
+                last_injected_memory_sig=session._last_injected_memory_sig,
+                name=active_name,
+                stats={
+                    "turns": t.turns,
+                    "total_prompt_tokens": t.total_prompt_tokens,
+                    "total_cached_tokens": t.total_cached_tokens,
+                    "prefix_invalidations": t.prefix_invalidations,
+                    "keep_warm_pings_sent": t.keep_warm_pings_sent,
+                    "pending_approval": session.pending_approval,
+                },
+            )
+            continue
+
         if cmd == "/stats":
             t = session.cache_telemetry
             print(
@@ -282,6 +326,7 @@ def main() -> int:
                 "total_cached_tokens": t.total_cached_tokens,
                 "prefix_invalidations": t.prefix_invalidations,
                 "keep_warm_pings_sent": t.keep_warm_pings_sent,
+                "pending_approval": session.pending_approval,
             },
         )
 
@@ -330,6 +375,7 @@ def main() -> int:
                     "total_cached_tokens": t.total_cached_tokens,
                     "prefix_invalidations": t.prefix_invalidations,
                     "keep_warm_pings_sent": t.keep_warm_pings_sent,
+                    "pending_approval": session.pending_approval,
                 },
             )
 

@@ -171,3 +171,121 @@ def test_execute_siro_search_policy_and_agent_citation_audit(tmp_path):
     assert run.citation_check["passed"] is True
     assert "pol_return#2" in run.citation_check["valid_ids"]
     assert any(span.get("event") == "citation_verified" for span in run.trace)
+
+
+def test_agent_enforces_escape_hatch_and_repairs_bad_citation(tmp_path):
+    idx_file = tmp_path / "policy_index.json"
+
+    # Case 1: Out-of-scope nhưng model cố bịa -> Agent phải cưỡng chế Escape Hatch
+    oos_responses = iter(
+        [
+            SimpleNamespace(
+                choices=[
+                    SimpleNamespace(
+                        finish_reason="tool_calls",
+                        message=SimpleNamespace(
+                            content="",
+                            tool_calls=[
+                                SimpleNamespace(
+                                    id="call_oos_1",
+                                    function=SimpleNamespace(
+                                        name="siro_search_policy",
+                                        arguments=json.dumps({"query": "cho thuê xe máy điện du lịch", "top_k": 3}),
+                                    ),
+                                )
+                            ],
+                        ),
+                    )
+                ],
+                usage=SimpleNamespace(prompt_tokens=80, completion_tokens=20),
+            ),
+            SimpleNamespace(
+                choices=[
+                    SimpleNamespace(
+                        finish_reason="stop",
+                        message=SimpleNamespace(
+                            content="SiroTech cho thuê xe máy điện giá 150.000đ/ngày [pol_fake#1].",
+                            tool_calls=[],
+                        ),
+                    )
+                ],
+                usage=SimpleNamespace(prompt_tokens=90, completion_tokens=20),
+            ),
+        ]
+    )
+    oos_client = SimpleNamespace(
+        chat=SimpleNamespace(completions=SimpleNamespace(create=lambda **_: next(oos_responses)))
+    )
+    oos_run = run_helpdesk_agent(
+        "SiroTech có cho thuê xe máy điện không?",
+        client=oos_client,
+        classify_first=False,
+        policy_index_file=idx_file,
+    )
+    assert oos_run.citation_check is not None
+    assert oos_run.citation_check["passed"] is True
+    assert oos_run.citation_check["abstained"] is True
+    assert "[pol_fake#1]" not in oos_run.answer
+
+    # Case 2: In-scope nhưng lượt đầu model quên citation -> Agent tự yêu cầu sửa 1 lượt và đạt PASS
+    repair_responses = iter(
+        [
+            SimpleNamespace(
+                choices=[
+                    SimpleNamespace(
+                        finish_reason="tool_calls",
+                        message=SimpleNamespace(
+                            content="",
+                            tool_calls=[
+                                SimpleNamespace(
+                                    id="call_rep_1",
+                                    function=SimpleNamespace(
+                                        name="siro_search_policy",
+                                        arguments=json.dumps({"query": "phí đổi trả không lỗi", "top_k": 3}),
+                                    ),
+                                )
+                            ],
+                        ),
+                    )
+                ],
+                usage=SimpleNamespace(prompt_tokens=80, completion_tokens=20),
+            ),
+            SimpleNamespace(
+                choices=[
+                    SimpleNamespace(
+                        finish_reason="stop",
+                        message=SimpleNamespace(
+                            content="Đổi theo nhu cầu mất phí mở hộp 5%.",
+                            tool_calls=[],
+                        ),
+                    )
+                ],
+                usage=SimpleNamespace(prompt_tokens=90, completion_tokens=20),
+            ),
+            SimpleNamespace(
+                choices=[
+                    SimpleNamespace(
+                        finish_reason="stop",
+                        message=SimpleNamespace(
+                            content="Đổi trả theo nhu cầu cá nhân áp dụng phí mở hộp 5% [pol_return#2].",
+                            tool_calls=[],
+                        ),
+                    )
+                ],
+                usage=SimpleNamespace(prompt_tokens=110, completion_tokens=25),
+            ),
+        ]
+    )
+    repair_client = SimpleNamespace(
+        chat=SimpleNamespace(completions=SimpleNamespace(create=lambda **_: next(repair_responses)))
+    )
+    rep_run = run_helpdesk_agent(
+        "Đổi trả không lỗi mất phí bao nhiêu?",
+        client=repair_client,
+        classify_first=False,
+        policy_index_file=idx_file,
+    )
+    assert rep_run.citation_check is not None
+    assert rep_run.citation_check["passed"] is True
+    assert "pol_return#2" in rep_run.citation_check["valid_ids"]
+    assert any(sp.get("event") == "citation_repair_requested" for sp in rep_run.trace)
