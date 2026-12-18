@@ -1,0 +1,378 @@
+[
+  {
+    "order_id": "DH-2026-001",
+    "customer_id": "KH-001",
+    "customer_name": "Khách hàng Mẫu 01 (Nguyễn Minh An)",
+    "phone": "0900000001",
+    "status": "in_transit",
+    "status_label": "Đang giao hàng",
+    "items": [
+      {"sku": "KB-K2PRO", "product_name": "Bàn phím cơ Keychron K2 Pro QMK/VIA", "quantity": 1, "unit_price_vnd": 2490000},
+      {"sku": "MS-MX3S", "product_name": "Chuột không dây Logitech MX Master 3S", "quantity": 1, "unit_price_vnd": 2290000}
+    ],
+    "total_vnd": 4780000,
+    "created_at": "2026-12-14",
+    "delivered_at": null,
+    "estimated_delivery": "2026-12-19",
+    "tracking_code": "GHN-8849201",
+    "shipping_address": "Số 10 Đường Mẫu A, Quận 5, TP.HCM"
+  },
+  {
+    "order_id": "DH-2026-002",
+    "customer_id": "KH-002",
+    "customer_name": "Khách hàng Mẫu 02 (Trần Quốc Bảo)",
+    "phone": "0900000002",
+    "status": "delivered",
+    "status_label": "Đã giao thành công",
+    "items": [
+      {"sku": "HP-XM5", "product_name": "Tai nghe chống ồn Sony WH-1000XM5", "quantity": 1, "unit_price_vnd": 7490000}
+    ],
+    "total_vnd": 7490000,
+    "created_at": "2026-12-12",
+    "delivered_at": "2026-12-15",
+    "estimated_delivery": "2026-12-15",
+    "tracking_code": "GHTK-5521044",
+    "shipping_address": "Số 20 Đường Mẫu B, Quận 1, TP.HCM"
+  },
+  {
+    "order_id": "DH-2026-003",
+    "customer_id": "KH-003",
+    "customer_name": "Khách hàng Mẫu 03 (Lê Thảo Vy)",
+    "phone": "0900000003",
+    "status": "pending",
+    "status_label": "Chờ xác nhận",
+    "items": [
+      {"sku": "MN-U2723QE", "product_name": "Màn hình Dell UltraSharp U2723QE 27 inch 4K", "quantity": 1, "unit_price_vnd": 12900000}
+    ],
+    "total_vnd": 12900000,
+    "created_at": "2026-12-17",
+    "delivered_at": null,
+    "estimated_delivery": "2026-12-21",
+    "tracking_code": null,
+    "shipping_address": "Số 30 Đường Mẫu C, TP. Thủ Đức, TP.HCM"
+  },
+  {
+    "order_id": "DH-2026-004",
+    "customer_id": "KH-001",
+    "customer_name": "Khách hàng Mẫu 01 (Nguyễn Minh An)",
+    "phone": "0900000001",
+    "status": "cancelled",
+    "status_label": "Đã huỷ",
+    "items": [
+      {"sku": "SSD-990PRO-1T", "product_name": "Ổ cứng SSD Samsung 990 PRO 1TB NVMe PCIe 4.0", "quantity": 1, "unit_price_vnd": 2650000}
+    ],
+    "total_vnd": 2650000,
+    "created_at": "2026-12-01",
+    "delivered_at": null,
+    "estimated_delivery": null,
+    "tracking_code": null,
+    "shipping_address": "Số 10 Đường Mẫu A, Quận 5, TP.HCM"
+  },
+  {
+    "order_id": "DH-2026-005",
+    "customer_id": "KH-004",
+    "customer_name": "Khách hàng Mẫu 04 (Phạm Hoàng Nam)",
+    "phone": "0900000004",
+    "status": "processing",
+    "status_label": "Đang đóng gói tại kho",
+    "items": [
+      {"sku": "HUB-ANKER7", "product_name": "Hub USB-C Anker 7-in-1 PowerExpand", "quantity": 2, "unit_price_vnd": 890000}
+    ],
+    "total_vnd": 1780000,
+    "created_at": "2026-12-17",
+    "delivered_at": null,
+    "estimated_delivery": "2026-12-20",
+    "tracking_code": "VTP-3390128",
+    "shipping_address": "Số 40 Đường Mẫu D, Thanh Xuân, Hà Nội"
+  },
+  {
+    "order_id": "DH-2026-006",
+    "customer_id": "KH-005",
+    "customer_name": "Khách hàng Mẫu 05 (Võ Thanh Tùng)",
+    "phone": "0900000005",
+    "status": "delivered",
+    "status_label": "Đã giao thành công",
+    "items": [
+      {"sku": "MS-GPROX2", "product_name": "Chuột gaming Logitech G Pro X Superlight 2", "quantity": 1, "unit_price_vnd": 3490000}
+    ],
+    "total_vnd": 3490000,
+    "created_at": "2026-12-13",
+    "delivered_at": "2026-12-16",
+    "estimated_delivery": "2026-12-16",
+    "tracking_code": "GHN-8849302",
+    "shipping_address": "Số 55 Đường Mẫu E, Quận 3, TP.HCM"
+  },
+  {
+    "order_id": "DH-2026-007",
+    "customer_id": "KH-006",
+    "customer_name": "Khách hàng Mẫu 06 (Đặng Thu Hà)",
+    "phone": "0900000006",
+    "status": "delivered",
+    "status_label": "Đã giao thành công",
+    "items": [
+      {"sku": "KB-K8PRO", "product_name": "Bàn phím cơ Keychron K8 Pro TKL", "quantity": 1, "unit_price_vnd": 2690000}
+    ],
+    "total_vnd": 2690000,
+    "created_at": "2026-11-25",
+    "delivered_at": "2026-11-28",
+    "estimated_delivery": "2026-11-28",
+    "tracking_code": "GHTK-5520100",
+    "shipping_address": "Số 66 Đường Mẫu F, Cầu Giấy, Hà Nội"
+  },
+  {
+    "order_id": "DH-2026-008",
+    "customer_id": "KH-007",
+    "customer_name": "Khách hàng Mẫu 07 (Bùi Gia Huy)",
+    "phone": "0900000007",
+    "status": "delivered",
+    "status_label": "Đã giao thành công",
+    "items": [
+      {"sku": "CHG-GAN100-DEMO", "product_name": "Củ sạc Anker Prime 100W GaN (Hàng trưng bày xả kho)", "quantity": 1, "unit_price_vnd": 1150000}
+    ],
+    "total_vnd": 1150000,
+    "created_at": "2026-12-14",
+    "delivered_at": "2026-12-16",
+    "estimated_delivery": "2026-12-16",
+    "tracking_code": "GHN-8849411",
+    "shipping_address": "Số 77 Đường Mẫu G, Quận 10, TP.HCM"
+  },
+  {
+    "order_id": "DH-2026-009",
+    "customer_id": "KH-008",
+    "customer_name": "Khách hàng Mẫu 08 (Ngô Lan Anh)",
+    "phone": "0900000008",
+    "status": "delivered",
+    "status_label": "Đã giao thành công",
+    "items": [
+      {"sku": "HUB-ANKER7", "product_name": "Hub USB-C Anker 7-in-1 PowerExpand", "quantity": 1, "unit_price_vnd": 890000}
+    ],
+    "total_vnd": 890000,
+    "created_at": "2026-12-15",
+    "delivered_at": "2026-12-17",
+    "estimated_delivery": "2026-12-17",
+    "tracking_code": "GHN-8849512",
+    "shipping_address": "Số 88 Đường Mẫu H, Bình Thạnh, TP.HCM"
+  },
+  {
+    "order_id": "DH-2026-010",
+    "customer_id": "KH-009",
+    "customer_name": "Khách hàng Mẫu 09 (Hoàng Đức Thịnh)",
+    "phone": "0900000009",
+    "status": "in_transit",
+    "status_label": "Đang giao hàng",
+    "items": [
+      {"sku": "MN-LG27UP", "product_name": "Màn hình LG UltraFine 27UP850N 27 inch 4K", "quantity": 1, "unit_price_vnd": 9890000}
+    ],
+    "total_vnd": 9890000,
+    "created_at": "2026-12-15",
+    "delivered_at": null,
+    "estimated_delivery": "2026-12-19",
+    "tracking_code": "VTP-3390299",
+    "shipping_address": "Số 99 Đường Mẫu I, Hải Châu, Đà Nẵng"
+  },
+  {
+    "order_id": "DH-2026-011",
+    "customer_id": "KH-010",
+    "customer_name": "Khách hàng Mẫu 10 (Phan Nhật Minh)",
+    "phone": "0900000010",
+    "status": "delivered",
+    "status_label": "Đã giao thành công",
+    "items": [
+      {"sku": "HP-CLOUD3", "product_name": "Tai nghe gaming HyperX Cloud III Wireless", "quantity": 1, "unit_price_vnd": 3190000}
+    ],
+    "total_vnd": 3190000,
+    "created_at": "2026-12-11",
+    "delivered_at": "2026-12-14",
+    "estimated_delivery": "2026-12-14",
+    "tracking_code": "GHTK-5521301",
+    "shipping_address": "Số 11 Đường Mẫu K, Đống Đa, Hà Nội"
+  },
+  {
+    "order_id": "DH-2026-012",
+    "customer_id": "KH-002",
+    "customer_name": "Khách hàng Mẫu 02 (Trần Quốc Bảo)",
+    "phone": "0900000002",
+    "status": "pending",
+    "status_label": "Chờ xác nhận",
+    "items": [
+      {"sku": "WC-BRIO4K", "product_name": "Webcam Logitech Brio 4K Ultra HD", "quantity": 1, "unit_price_vnd": 4190000}
+    ],
+    "total_vnd": 4190000,
+    "created_at": "2026-12-18",
+    "delivered_at": null,
+    "estimated_delivery": "2026-12-22",
+    "tracking_code": null,
+    "shipping_address": "Số 20 Đường Mẫu B, Quận 1, TP.HCM"
+  },
+  {
+    "order_id": "DH-2026-013",
+    "customer_id": "KH-011",
+    "customer_name": "Khách hàng Mẫu 11 (Đỗ Khánh Linh)",
+    "phone": "0900000011",
+    "status": "processing",
+    "status_label": "Đang đóng gói tại kho",
+    "items": [
+      {"sku": "SSD-990PRO-1T", "product_name": "Ổ cứng SSD Samsung 990 PRO 1TB NVMe PCIe 4.0", "quantity": 2, "unit_price_vnd": 2650000}
+    ],
+    "total_vnd": 5300000,
+    "created_at": "2026-12-17",
+    "delivered_at": null,
+    "estimated_delivery": "2026-12-20",
+    "tracking_code": "GHN-8849600",
+    "shipping_address": "Số 12 Đường Mẫu L, Phú Nhuận, TP.HCM"
+  },
+  {
+    "order_id": "DH-2026-014",
+    "customer_id": "KH-012",
+    "customer_name": "Khách hàng Mẫu 12 (Lý Trọng Tấn)",
+    "phone": "0900000012",
+    "status": "delivered",
+    "status_label": "Đã giao thành công",
+    "items": [
+      {"sku": "KB-K2PRO", "product_name": "Bàn phím cơ Keychron K2 Pro QMK/VIA", "quantity": 1, "unit_price_vnd": 2490000}
+    ],
+    "total_vnd": 2490000,
+    "created_at": "2026-12-08",
+    "delivered_at": "2026-12-11",
+    "estimated_delivery": "2026-12-11",
+    "tracking_code": "GHTK-5521490",
+    "shipping_address": "Số 14 Đường Mẫu M, Tân Bình, TP.HCM"
+  },
+  {
+    "order_id": "DH-2026-015",
+    "customer_id": "KH-013",
+    "customer_name": "Khách hàng Mẫu 13 (Trịnh Bảo Ngọc)",
+    "phone": "0900000013",
+    "status": "returned",
+    "status_label": "Đã hoàn trả",
+    "items": [
+      {"sku": "MS-MX3S", "product_name": "Chuột không dây Logitech MX Master 3S", "quantity": 1, "unit_price_vnd": 2290000}
+    ],
+    "total_vnd": 2290000,
+    "created_at": "2026-12-02",
+    "delivered_at": "2026-12-04",
+    "estimated_delivery": "2026-12-04",
+    "tracking_code": "GHN-8848105",
+    "shipping_address": "Số 15 Đường Mẫu N, Ba Đình, Hà Nội"
+  },
+  {
+    "order_id": "DH-2026-016",
+    "customer_id": "KH-014",
+    "customer_name": "Khách hàng Mẫu 14 (Dương Văn Khoa)",
+    "phone": "0900000014",
+    "status": "delivered",
+    "status_label": "Đã giao thành công",
+    "items": [
+      {"sku": "WC-BRIO4K", "product_name": "Webcam Logitech Brio 4K Ultra HD", "quantity": 1, "unit_price_vnd": 4190000},
+      {"sku": "HUB-ANKER7", "product_name": "Hub USB-C Anker 7-in-1 PowerExpand", "quantity": 1, "unit_price_vnd": 890000}
+    ],
+    "total_vnd": 5080000,
+    "created_at": "2026-12-13",
+    "delivered_at": "2026-12-16",
+    "estimated_delivery": "2026-12-16",
+    "tracking_code": "VTP-3390455",
+    "shipping_address": "Số 16 Đường Mẫu O, Ninh Kiều, Cần Thơ"
+  },
+  {
+    "order_id": "DH-2026-017",
+    "customer_id": "KH-015",
+    "customer_name": "Khách hàng Mẫu 15 (Mai Phương Anh)",
+    "phone": "0900000015",
+    "status": "in_transit",
+    "status_label": "Đang giao hàng",
+    "items": [
+      {"sku": "KB-K8PRO", "product_name": "Bàn phím cơ Keychron K8 Pro TKL", "quantity": 1, "unit_price_vnd": 2690000}
+    ],
+    "total_vnd": 2690000,
+    "created_at": "2026-12-15",
+    "delivered_at": null,
+    "estimated_delivery": "2026-12-19",
+    "tracking_code": "GHN-8849722",
+    "shipping_address": "Số 17 Đường Mẫu P, Quận 7, TP.HCM"
+  },
+  {
+    "order_id": "DH-2026-018",
+    "customer_id": "KH-003",
+    "customer_name": "Khách hàng Mẫu 03 (Lê Thảo Vy)",
+    "phone": "0900000003",
+    "status": "delivered",
+    "status_label": "Đã giao thành công",
+    "items": [
+      {"sku": "SSD-990PRO-1T", "product_name": "Ổ cứng SSD Samsung 990 PRO 1TB NVMe PCIe 4.0", "quantity": 1, "unit_price_vnd": 2650000}
+    ],
+    "total_vnd": 2650000,
+    "created_at": "2026-12-10",
+    "delivered_at": "2026-12-13",
+    "estimated_delivery": "2026-12-13",
+    "tracking_code": "GHTK-5521611",
+    "shipping_address": "Số 30 Đường Mẫu C, TP. Thủ Đức, TP.HCM"
+  },
+  {
+    "order_id": "DH-2026-019",
+    "customer_id": "KH-005",
+    "customer_name": "Khách hàng Mẫu 05 (Võ Thanh Tùng)",
+    "phone": "0900000005",
+    "status": "cancelled",
+    "status_label": "Đã huỷ",
+    "items": [
+      {"sku": "MN-LG27UP", "product_name": "Màn hình LG UltraFine 27UP850N 27 inch 4K", "quantity": 1, "unit_price_vnd": 9890000}
+    ],
+    "total_vnd": 9890000,
+    "created_at": "2026-12-06",
+    "delivered_at": null,
+    "estimated_delivery": null,
+    "tracking_code": null,
+    "shipping_address": "Số 55 Đường Mẫu E, Quận 3, TP.HCM"
+  },
+  {
+    "order_id": "DH-2026-020",
+    "customer_id": "KH-001",
+    "customer_name": "Khách hàng Mẫu 01 (Nguyễn Minh An)",
+    "phone": "0900000001",
+    "status": "delivered",
+    "status_label": "Đã giao thành công",
+    "items": [
+      {"sku": "MS-MX3S", "product_name": "Chuột không dây Logitech MX Master 3S", "quantity": 1, "unit_price_vnd": 2290000}
+    ],
+    "total_vnd": 2290000,
+    "created_at": "2026-12-14",
+    "delivered_at": "2026-12-16",
+    "estimated_delivery": "2026-12-16",
+    "tracking_code": "GHN-8849801",
+    "shipping_address": "Số 10 Đường Mẫu A, Quận 5, TP.HCM"
+  },
+  {
+    "order_id": "DH-2026-021",
+    "customer_id": "KH-008",
+    "customer_name": "Khách hàng Mẫu 08 (Ngô Lan Anh)",
+    "phone": "0900000008",
+    "status": "pending",
+    "status_label": "Chờ xác nhận",
+    "items": [
+      {"sku": "HP-CLOUD3", "product_name": "Tai nghe gaming HyperX Cloud III Wireless", "quantity": 1, "unit_price_vnd": 3190000}
+    ],
+    "total_vnd": 3190000,
+    "created_at": "2026-12-18",
+    "delivered_at": null,
+    "estimated_delivery": "2026-12-21",
+    "tracking_code": null,
+    "shipping_address": "Số 88 Đường Mẫu H, Bình Thạnh, TP.HCM"
+  },
+  {
+    "order_id": "DH-2026-022",
+    "customer_id": "KH-010",
+    "customer_name": "Khách hàng Mẫu 10 (Phan Nhật Minh)",
+    "phone": "0900000010",
+    "status": "delivered",
+    "status_label": "Đã giao thành công",
+    "items": [
+      {"sku": "MN-U2723QE", "product_name": "Màn hình Dell UltraSharp U2723QE 27 inch 4K", "quantity": 1, "unit_price_vnd": 12900000}
+    ],
+    "total_vnd": 12900000,
+    "created_at": "2026-12-12",
+    "delivered_at": "2026-12-15",
+    "estimated_delivery": "2026-12-15",
+    "tracking_code": "VTP-3390610",
+    "shipping_address": "Số 11 Đường Mẫu K, Đống Đa, Hà Nội"
+  }
+]

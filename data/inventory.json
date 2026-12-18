@@ -1,0 +1,134 @@
+[
+  {
+    "sku": "KB-K2PRO",
+    "product_name": "Bàn phím cơ Keychron K2 Pro QMK/VIA",
+    "category": "Bàn phím",
+    "price_vnd": 2490000,
+    "stock_qty": 14,
+    "warehouse": "Kho TP.HCM (Quận 5)",
+    "status": "in_stock",
+    "warranty_months": 12,
+    "is_clearance": false
+  },
+  {
+    "sku": "KB-K8PRO",
+    "product_name": "Bàn phím cơ Keychron K8 Pro TKL",
+    "category": "Bàn phím",
+    "price_vnd": 2690000,
+    "stock_qty": 8,
+    "warehouse": "Kho Hà Nội (Thanh Xuân)",
+    "status": "in_stock",
+    "warranty_months": 12,
+    "is_clearance": false
+  },
+  {
+    "sku": "MS-MX3S",
+    "product_name": "Chuột không dây Logitech MX Master 3S",
+    "category": "Chuột",
+    "price_vnd": 2290000,
+    "stock_qty": 3,
+    "warehouse": "Kho TP.HCM (Quận 5)",
+    "status": "low_stock",
+    "warranty_months": 12,
+    "is_clearance": false
+  },
+  {
+    "sku": "MS-GPROX2",
+    "product_name": "Chuột gaming Logitech G Pro X Superlight 2",
+    "category": "Chuột",
+    "price_vnd": 3490000,
+    "stock_qty": 11,
+    "warehouse": "Kho TP.HCM (Quận 5)",
+    "status": "in_stock",
+    "warranty_months": 24,
+    "is_clearance": false
+  },
+  {
+    "sku": "HP-XM5",
+    "product_name": "Tai nghe chống ồn Sony WH-1000XM5",
+    "category": "Tai nghe",
+    "price_vnd": 7490000,
+    "stock_qty": 0,
+    "warehouse": "Kho TP.HCM (Quận 5)",
+    "status": "out_of_stock",
+    "warranty_months": 12,
+    "is_clearance": false
+  },
+  {
+    "sku": "HP-CLOUD3",
+    "product_name": "Tai nghe gaming HyperX Cloud III Wireless",
+    "category": "Tai nghe",
+    "price_vnd": 3190000,
+    "stock_qty": 9,
+    "warehouse": "Kho Hà Nội (Thanh Xuân)",
+    "status": "in_stock",
+    "warranty_months": 24,
+    "is_clearance": false
+  },
+  {
+    "sku": "MN-U2723QE",
+    "product_name": "Màn hình Dell UltraSharp U2723QE 27 inch 4K",
+    "category": "Màn hình",
+    "price_vnd": 12900000,
+    "stock_qty": 6,
+    "warehouse": "Kho TP.HCM (Thủ Đức)",
+    "status": "in_stock",
+    "warranty_months": 36,
+    "is_clearance": false
+  },
+  {
+    "sku": "MN-LG27UP",
+    "product_name": "Màn hình LG UltraFine 27UP850N 27 inch 4K",
+    "category": "Màn hình",
+    "price_vnd": 9890000,
+    "stock_qty": 4,
+    "warehouse": "Kho TP.HCM (Thủ Đức)",
+    "status": "low_stock",
+    "warranty_months": 24,
+    "is_clearance": false
+  },
+  {
+    "sku": "SSD-990PRO-1T",
+    "product_name": "Ổ cứng SSD Samsung 990 PRO 1TB NVMe PCIe 4.0",
+    "category": "Lưu trữ",
+    "price_vnd": 2650000,
+    "stock_qty": 22,
+    "warehouse": "Kho Hà Nội (Thanh Xuân)",
+    "status": "in_stock",
+    "warranty_months": 60,
+    "is_clearance": false
+  },
+  {
+    "sku": "HUB-ANKER7",
+    "product_name": "Hub USB-C Anker 7-in-1 PowerExpand",
+    "category": "Phụ kiện",
+    "price_vnd": 890000,
+    "stock_qty": 35,
+    "warehouse": "Kho TP.HCM (Quận 5)",
+    "status": "in_stock",
+    "warranty_months": 18,
+    "is_clearance": false
+  },
+  {
+    "sku": "WC-BRIO4K",
+    "product_name": "Webcam Logitech Brio 4K Ultra HD",
+    "category": "Phụ kiện",
+    "price_vnd": 4190000,
+    "stock_qty": 7,
+    "warehouse": "Kho TP.HCM (Quận 5)",
+    "status": "in_stock",
+    "warranty_months": 12,
+    "is_clearance": false
+  },
+  {
+    "sku": "CHG-GAN100-DEMO",
+    "product_name": "Củ sạc Anker Prime 100W GaN (Hàng trưng bày xả kho)",
+    "category": "Phụ kiện",
+    "price_vnd": 1150000,
+    "stock_qty": 2,
+    "warehouse": "Kho TP.HCM (Quận 5)",
+    "status": "low_stock",
+    "warranty_months": 6,
+    "is_clearance": true
+  }
+]
