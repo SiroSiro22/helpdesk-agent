@@ -7,10 +7,33 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
+from src.config import MEMORY_FILE
 from src.schemas import MemoryRecord
+from src.storage import atomic_write_json, file_lock
 
-DATA_DIR = Path(__file__).resolve().parent.parent / "data"
-DEFAULT_MEMORY_FILE = DATA_DIR / "memory.json"
+DEFAULT_MEMORY_FILE = MEMORY_FILE
+
+# Ánh xạ intent -> các key memory liên quan để lọc chọn lọc (tiết kiệm token)
+INTENT_MEMORY_KEYS: dict[str, list[str] | None] = {
+    "order_lookup": ["contact_preference", "shipping_address", "delivery_note"],
+    "inventory_check": ["contact_preference", "budget", "os", "preferred_brand", "device_setup"],
+    "warranty_return": ["contact_preference", "shipping_address", "past_issues", "device_setup"],
+    "order_cancel_modify": ["contact_preference", "shipping_address", "delivery_note"],
+    "policy_question": ["contact_preference"],
+    "refund_request": ["contact_preference", "refund_method", "past_issues"],
+    "general_support": None,  # Nạp toàn bộ fact active khi hỗ trợ chung
+}
+
+
+def relevant_keys_for_intent(intent: str | None) -> list[str] | None:
+    """Trả danh sách key cần nạp theo intent (None = nạp tất cả fact active)."""
+    if not intent:
+        return None
+    return INTENT_MEMORY_KEYS.get(intent, None)
+
+
+def _atomic_write_json(path: Path, data: Any) -> None:
+    atomic_write_json(path, data)
 
 
 class CustomerMemoryStore:
@@ -38,10 +61,7 @@ class CustomerMemoryStore:
         return [MemoryRecord.model_validate(item).model_dump() for item in raw]
 
     def _save(self) -> None:
-        self.path.write_text(
-            json.dumps(self._records, ensure_ascii=False, indent=2) + "\n",
-            encoding="utf-8",
-        )
+        _atomic_write_json(self.path, self._records)
 
     @property
     def records(self) -> list[dict[str, Any]]:
@@ -68,28 +88,31 @@ class CustomerMemoryStore:
             raise ValueError("customer_id, key và value không được rỗng.")
 
         today = record_date or date.today().isoformat()
-        for existing in self._records:
-            if (
-                existing["customer_id"] == cid
-                and existing["key"] == k
-                and existing["status"] == "active"
-            ):
-                if existing["value"] == v:
-                    return dict(existing)
-                existing["status"] = "superseded"
-                existing["superseded_on"] = today
+        with file_lock(self.path):
+            # Nạp lại bản mới nhất từ đĩa trong vùng khóa để an toàn đa tiến trình
+            self._records = self._load()
+            for existing in self._records:
+                if (
+                    existing["customer_id"] == cid
+                    and existing["key"] == k
+                    and existing["status"] == "active"
+                ):
+                    if existing["value"] == v:
+                        return dict(existing)
+                    existing["status"] = "superseded"
+                    existing["superseded_on"] = today
 
-        new_record = MemoryRecord(
-            customer_id=cid,
-            key=k,
-            value=v,
-            source=source.strip(),
-            date=today,
-            status="active",
-        ).model_dump()
-        self._records.append(new_record)
-        self._save()
-        return dict(new_record)
+            new_record = MemoryRecord(
+                customer_id=cid,
+                key=k,
+                value=v,
+                source=source.strip(),
+                date=today,
+                status="active",
+            ).model_dump()
+            self._records.append(new_record)
+            self._save()
+            return dict(new_record)
 
     def recall(
         self,
@@ -118,7 +141,7 @@ class CustomerMemoryStore:
         *,
         relevant_keys: list[str] | None = None,
     ) -> str:
-        """Định dạng Memory gọn để chèn vào tin nhắn cuối (không phá Prefix Cache)."""
+        """Định dạng Memory gọn để chèn vào tin nhắn (chỉ nạp 1 lần khi chưa có/có thay đổi)."""
         facts = self.recall(customer_id, relevant_keys=relevant_keys)
         if not facts:
             return ""
