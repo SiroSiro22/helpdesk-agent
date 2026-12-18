@@ -36,18 +36,23 @@ from src.config import (
     INTENT_CLASSIFIER_SYSTEM_TEMPLATE,
     INVENTORY_FILE,
     ORDERS_FILE,
+    POLICIES_DIR,
+    REFUNDS_FILE,
     TICKETS_FILE,
     build_system_prompt,
     get_settings,
 )
 from src.memory import CustomerMemoryStore, relevant_keys_for_intent
 from src.observability.audit_log import AuditLogger, write_trace_jsonl
+from src.rag.citation import verify_citations
+from src.rag.indexer import DEFAULT_POLICY_INDEX_FILE
 from src.schemas import IntentClassification
 from src.tools import (
     TOOLS_SPEC,
     LocalToolExecutor,
     ToolExecutor,
 )
+from src.workflows.refund_graph import DEFAULT_REFUND_CHECKPOINT_DB, resume_refund_workflow
 
 # Các stop_reason chuẩn (gồm cả trạng thái chuẩn bị cho Chặng 2: #7, #8, #10)
 STOP_REASONS = (
@@ -340,6 +345,9 @@ class AgentRunResult:
     total_tokens: int = 0
     trace: list[dict[str, Any]] = field(default_factory=list)
     messages: list[dict[str, Any]] = field(default_factory=list)
+    pending_approval: dict[str, Any] | None = None
+    retrieved_chunks: list[dict[str, Any]] = field(default_factory=list)
+    citation_check: dict[str, Any] | None = None
 
 
 def _assistant_to_dict(msg: Any) -> dict[str, Any]:
@@ -404,6 +412,10 @@ def run_helpdesk_agent(
     orders_file: Path = ORDERS_FILE,
     inventory_file: Path = INVENTORY_FILE,
     tickets_file: Path = TICKETS_FILE,
+    refunds_file: Path = REFUNDS_FILE,
+    checkpoint_db: Path = DEFAULT_REFUND_CHECKPOINT_DB,
+    policies_dir: Path = POLICIES_DIR,
+    policy_index_file: Path = DEFAULT_POLICY_INDEX_FILE,
     trace_file: Path | None = None,
     tool_executor: ToolExecutor | None = None,
     response_cache: FAQResponseCache | None = None,
@@ -439,6 +451,11 @@ def run_helpdesk_agent(
     recalled_memory: list[dict[str, Any]] = []
     mem_sig = last_injected_memory_sig
     resolved_cid = customer_id.strip().upper() if customer_id and customer_id.strip() else None
+    retrieved_chunks: list[dict[str, Any]] = []
+    rag_used = False
+    rag_has_evidence: bool | None = None
+    pending_approval: dict[str, Any] | None = None
+    citation_check: dict[str, Any] | None = None
 
     has_prior_user_turns = bool(
         conversation_history and any(m.get("role") == "user" for m in conversation_history)
@@ -470,6 +487,9 @@ def run_helpdesk_agent(
             total_tokens=prompt_tokens + completion_tokens,
             trace=audit.spans,
             messages=messages,
+            pending_approval=pending_approval,
+            retrieved_chunks=retrieved_chunks,
+            citation_check=citation_check,
         )
 
     if classify_first:
@@ -550,6 +570,11 @@ def run_helpdesk_agent(
         orders_file=orders_file,
         inventory_file=inventory_file,
         tickets_file=tickets_file,
+        refunds_file=refunds_file,
+        checkpoint_db=checkpoint_db,
+        audit_log_file=trace_file,
+        policies_dir=policies_dir,
+        policy_index_file=policy_index_file,
         memory_store=memory_store,
         customer_id=resolved_cid,
         allowed_customer_id=allowed_cid,
@@ -599,11 +624,27 @@ def run_helpdesk_agent(
         if not msg.tool_calls:
             stop_reason = "truncated_max_tokens" if choice.finish_reason == "length" else "completed"
             final_text = (msg.content or "").strip()
+            if rag_used:
+                citation_check = verify_citations(
+                    final_text,
+                    retrieved_chunks,
+                    has_relevant_evidence=rag_has_evidence,
+                )
+                audit.record(
+                    "citation_verified",
+                    step=step,
+                    passed=citation_check["passed"],
+                    cited_ids=citation_check["cited_ids"],
+                    invalid_ids=citation_check["invalid_ids"],
+                    abstained=citation_check["abstained"],
+                    reasons=citation_check["reasons"],
+                )
             if (
                 stop_reason == "completed"
                 and can_use_shared_cache
                 and response_cache is not None
                 and classification is not None
+                and (citation_check is None or citation_check.get("passed") is True)
             ):
                 response_cache.set(classification.intent, user_query, final_text)
             audit.record(
@@ -670,6 +711,33 @@ def run_helpdesk_agent(
             )
             messages.append({"role": "tool", "tool_call_id": call.id, "content": obs_json})
 
+            if fn_name == "siro_search_policy" and obs_dict.get("ok") is True:
+                rag_used = True
+                if obs_dict.get("chunks"):
+                    seen_ids = {c.get("id") for c in retrieved_chunks}
+                    for ch in obs_dict["chunks"]:
+                        if ch.get("id") not in seen_ids:
+                            retrieved_chunks.append(ch)
+                            seen_ids.add(ch.get("id"))
+                ev = obs_dict.get("has_relevant_evidence")
+                rag_has_evidence = bool(ev) if rag_has_evidence is None else (rag_has_evidence or bool(ev))
+
+            if fn_name == "siro_refund_order" and obs_dict.get("status") == "awaiting_approval":
+                pending_approval = obs_dict
+                wait_msg = str(
+                    obs_dict.get("message")
+                    or "Yêu cầu hoàn tiền đang tạm dừng (interrupt) chờ quản lý phê duyệt."
+                )
+                messages.append({"role": "assistant", "content": wait_msg})
+                audit.record(
+                    "awaiting_approval",
+                    step=step,
+                    tool=fn_name,
+                    thread_id=obs_dict.get("thread_id"),
+                    approval_request=obs_dict.get("approval_request"),
+                )
+                return finalize(wait_msg, "awaiting_approval", step)
+
             post_loop = detector.check_observation(fn_name, obs_json, is_error=is_error)
             if post_loop:
                 audit.record("loop_detected", step=step, tool=fn_name, args=parsed_args, detail=post_loop)
@@ -699,6 +767,10 @@ class HelpdeskSession:
         orders_file: Path = ORDERS_FILE,
         inventory_file: Path = INVENTORY_FILE,
         tickets_file: Path = TICKETS_FILE,
+        refunds_file: Path = REFUNDS_FILE,
+        checkpoint_db: Path = DEFAULT_REFUND_CHECKPOINT_DB,
+        policies_dir: Path = POLICIES_DIR,
+        policy_index_file: Path = DEFAULT_POLICY_INDEX_FILE,
         trace_file: Path | None = None,
         auto_audit_log: bool = False,
         enforce_customer_isolation: bool = True,
@@ -714,12 +786,17 @@ class HelpdeskSession:
         self.orders_file = orders_file
         self.inventory_file = inventory_file
         self.tickets_file = tickets_file
+        self.refunds_file = refunds_file
+        self.checkpoint_db = checkpoint_db
+        self.policies_dir = policies_dir
+        self.policy_index_file = policy_index_file
         self.trace_file = trace_file or (DEFAULT_AUDIT_LOG_FILE if auto_audit_log else None)
         self.enforce_customer_isolation = enforce_customer_isolation
         self.tool_executor = tool_executor
         self.response_cache = response_cache
         self.history: list[dict[str, Any]] = [{"role": "system", "content": SYSTEM_PROMPT}]
         self._last_injected_memory_sig: str = ""
+        self.pending_approval: dict[str, Any] | None = None
         self.cache_telemetry = CacheTelemetry(prefix_hash=compute_prefix_hash(SYSTEM_PROMPT, TOOLS_SPEC))
         self.keep_warm = KeepWarmManager()
 
@@ -800,6 +877,10 @@ class HelpdeskSession:
             orders_file=self.orders_file,
             inventory_file=self.inventory_file,
             tickets_file=self.tickets_file,
+            refunds_file=self.refunds_file,
+            checkpoint_db=self.checkpoint_db,
+            policies_dir=self.policies_dir,
+            policy_index_file=self.policy_index_file,
             trace_file=self.trace_file,
             tool_executor=self.tool_executor,
             response_cache=self.response_cache,
@@ -807,11 +888,43 @@ class HelpdeskSession:
         self.cache_telemetry.record_usage(res.prompt_tokens, res.cached_tokens)
         if res.customer_id and not self.customer_id:
             self.customer_id = res.customer_id
-        # Chỉ cập nhật history & memory signature nếu kết thúc bình thường; lỗi/dừng cưỡng bức giữ sạch lượt trước
-        if res.stop_reason == "completed":
+        # Cập nhật history & memory signature cho các trạng thái hợp lệ (completed hoặc awaiting_approval)
+        if res.stop_reason in {"completed", "awaiting_approval"}:
             self.history = res.messages
             self._last_injected_memory_sig = res.memory_signature
+        if res.stop_reason == "awaiting_approval" and res.pending_approval:
+            self.pending_approval = res.pending_approval
         return res
+
+    def resolve_refund_approval(
+        self,
+        *,
+        approved: bool,
+        approver: str = "manager",
+        note: str = "",
+        thread_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Tiếp tục yêu cầu hoàn tiền đang tạm dừng ở LangGraph interrupt()."""
+        target_thread = thread_id or (self.pending_approval or {}).get("thread_id")
+        if not target_thread:
+            return {
+                "ok": False,
+                "error": "no_pending_approval",
+                "hint": "Phiên hiện tại không có yêu cầu hoàn tiền nào đang chờ phê duyệt.",
+            }
+        db_path = Path((self.pending_approval or {}).get("checkpoint_db") or self.checkpoint_db)
+        outcome = resume_refund_workflow(
+            target_thread,
+            approved=approved,
+            approver=approver,
+            note=note,
+            checkpoint_db=db_path,
+        )
+        if outcome.get("ok"):
+            self.pending_approval = None
+            if outcome.get("message"):
+                self.history.append({"role": "assistant", "content": outcome["message"]})
+        return outcome
 
 
 __all__ = [

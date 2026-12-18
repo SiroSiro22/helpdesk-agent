@@ -11,7 +11,7 @@ from src.tools import (
 
 
 def test_tool_contracts_have_all_4_components():
-    assert len(TOOLS_SPEC) == 6
+    assert len(TOOLS_SPEC) == 8
     for spec in TOOLS_SPEC:
         fn = spec["function"]
         assert fn["name"].startswith("siro_")

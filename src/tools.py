@@ -26,18 +26,24 @@ from pydantic import BaseModel, Field, ValidationError
 
 from src.config import (
     DATA_DIR,
+    DEFAULT_AUDIT_LOG_FILE,
     DEFAULT_REFERENCE_DATE,
     INVENTORY_FILE,
     ORDERS_FILE,
+    POLICIES_DIR,
+    REFUNDS_FILE,
     SKILLS_DIR,
     TICKETS_FILE,
     get_settings,
 )
 from src.memory import CustomerMemoryStore
+from src.rag.indexer import DEFAULT_POLICY_INDEX_FILE
+from src.rag.retriever import search_policy as _rag_search_policy
 from src.schemas import TicketIssueType, TicketRecord, normalize_phone
 from src.security.pii import redact_secrets
 from src.skills import DEFAULT_SKILLS_DIR, load_skill_content
 from src.storage import atomic_write_json, file_lock
+from src.workflows.refund_graph import DEFAULT_REFUND_CHECKPOINT_DB, start_refund_workflow
 
 VERIFY_RETURN_SCRIPT = SKILLS_DIR / "doi-tra-bao-hanh" / "scripts" / "verify_return.py"
 ORDER_ID_PATTERN = re.compile(r"^DH-\d{4}-\d{3}$")
@@ -154,6 +160,13 @@ TOOL_PERMISSIONS: dict[str, dict[str, Any]] = {
         "scope": "Chạy script xác định verify_return.py kiểm hạn đổi trả, tính phí 5%/chênh lệch và xác minh ticket",
         "requires_approval": False,
         "max_impact": "Chỉ đọc và tính toán xác định; không sửa file dữ liệu.",
+    },
+    "siro_search_policy": {
+        "side_effect_level": 0,
+        "access": "read_only",
+        "scope": "Tìm kiếm Hybrid (BM25 + Vector RRF) chỉ trên kho tài liệu chính sách data/policies/*.md, trả kèm mã [doc_id#n]",
+        "requires_approval": False,
+        "max_impact": "Không ghi dữ liệu; chỉ đọc tài liệu chính sách công khai (không chạm orders/inventory).",
     },
     "siro_save_memory": {
         "side_effect_level": 1,
@@ -359,6 +372,45 @@ class RunReturnVerifierInput(BaseModel):
     check_ticket: bool = Field(
         default=False,
         description="Đặt true ở bước Verification cuối để xác minh data/tickets.json có đúng 1 phiếu hợp lệ.",
+    )
+
+
+class SearchPolicyInput(BaseModel):
+    query: str = Field(
+        ...,
+        min_length=2,
+        max_length=300,
+        description="Câu hỏi hoặc từ khoá về chính sách SiroTech (vd: 'phí đổi trả không lỗi', 'xuất hoá đơn VAT', 'bảo hành SSD').",
+    )
+    top_k: int = Field(
+        default=3,
+        ge=1,
+        le=6,
+        description="Số đoạn chính sách [doc_id#n] trả về tối đa (mặc định 3, tối đa 6).",
+    )
+
+
+class RefundOrderInput(BaseModel):
+    order_id: str = Field(
+        ...,
+        description="Mã đơn hàng cần hoàn tiền theo định dạng DH-YYYY-NNN (ví dụ: 'DH-2026-002').",
+    )
+    amount_vnd: int = Field(
+        ...,
+        gt=0,
+        description="Số tiền hoàn đề xuất tính bằng VND (phải > 0 và <= tổng tiền thực thanh toán total_vnd của đơn).",
+    )
+    reason: str = Field(
+        ...,
+        min_length=5,
+        max_length=400,
+        description="Lý do hoàn tiền cụ thể theo chính sách (5–400 ký tự).",
+    )
+    idempotency_key: str = Field(
+        ...,
+        min_length=4,
+        max_length=80,
+        description="Khoá duy nhất chống hoàn tiền trùng (ví dụ: 'refund-DH-2026-002-01').",
     )
 
 
@@ -740,6 +792,70 @@ def siro_run_return_verifier(
     )
 
 
+def siro_search_policy(
+    query: str,
+    top_k: int = 3,
+    *,
+    mode: str = "hybrid",
+    policies_dir: Path = POLICIES_DIR,
+    index_file: Path = DEFAULT_POLICY_INDEX_FILE,
+    use_cache: bool = True,
+) -> dict[str, Any]:
+    """Tính năng #6: Tìm đoạn chính sách SiroTech qua Hybrid Search (BM25 + Vector RRF) kèm [doc_id#n]."""
+    clean_q = (query or "").strip()
+    if not clean_q:
+        return _error(
+            "empty_policy_query",
+            "Cần truyền từ khoá hoặc câu hỏi chính sách (ví dụ: 'phí đổi trả không lỗi' hoặc 'trả góp 0%').",
+        )
+    cache_key = f"policy:{policies_dir.resolve()}:{mode}:{top_k}:{_norm_text(clean_q)}"
+    if use_cache and index_file.is_file():
+        cached = READ_ONLY_TOOL_CACHE.get(cache_key, index_file)
+        if cached is not None:
+            return cached
+
+    result = _rag_search_policy(
+        clean_q,
+        top_k=top_k,
+        mode=mode,  # type: ignore[arg-type]
+        policies_dir=policies_dir,
+        index_file=index_file,
+    )
+    if use_cache and result.get("ok") is True and index_file.is_file():
+        READ_ONLY_TOOL_CACHE.set(cache_key, index_file, result)
+    return result
+
+
+def siro_refund_order(
+    order_id: str,
+    amount_vnd: int,
+    reason: str,
+    idempotency_key: str,
+    *,
+    session_id: str = "agent-session",
+    allowed_customer_id: str | None = None,
+    orders_file: Path = ORDERS_FILE,
+    refunds_file: Path = REFUNDS_FILE,
+    audit_log_file: Path | None = DEFAULT_AUDIT_LOG_FILE,
+    checkpoint_db: Path = DEFAULT_REFUND_CHECKPOINT_DB,
+    reference_date: str = DEFAULT_REFERENCE_DATE,
+) -> dict[str, Any]:
+    """Tính năng #7: Khởi tạo yêu cầu hoàn tiền mức 3 đi qua LangGraph interrupt() + SqliteSaver."""
+    return start_refund_workflow(
+        order_id=order_id,
+        amount_vnd=amount_vnd,
+        reason=reason,
+        idempotency_key=idempotency_key,
+        session_id=session_id,
+        allowed_customer_id=allowed_customer_id,
+        orders_file=orders_file,
+        refunds_file=refunds_file,
+        audit_log_file=audit_log_file,
+        checkpoint_db=checkpoint_db,
+        reference_date=reference_date,
+    )
+
+
 # ---------------------------------------------------------------------------
 # 3. Tool Specs (Đủ 4 thành phần Tool Contract: Tên, Mô tả 3 ý, Schema, Ví dụ)
 # ---------------------------------------------------------------------------
@@ -829,6 +945,34 @@ TOOLS_SPEC: list[dict[str, Any]] = [
             "parameters": _compact_schema(RunReturnVerifierInput),
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "siro_search_policy",
+            "description": (
+                "Tra cứu chính sách SiroTech (bảo hành, đổi trả, hoàn tiền, vận chuyển, VAT, huỷ đơn, giờ mở cửa) kèm mã trích dẫn [doc_id#n]. "
+                "Dùng khi khách hỏi quy định, phí, thời hạn, VAT hoặc FAQ cửa hàng. "
+                "KHÔNG dùng để tra đơn hàng cá nhân (dùng siro_lookup_order) hay giá/tồn kho cụ thể (dùng siro_lookup_inventory). "
+                "Đầu ra: {'ok','chunks','has_relevant_evidence','abstention_hint'}; mức 0 (chỉ đọc). "
+                "Ví dụ: {\"query\":\"phí đổi trả không lỗi và hàng xả kho\",\"top_k\":3}."
+            ),
+            "parameters": _compact_schema(SearchPolicyInput),
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "siro_refund_order",
+            "description": (
+                "Gửi yêu cầu hoàn tiền cho đơn hàng hợp lệ qua cổng phê duyệt quản lý LangGraph interrupt(). "
+                "Dùng SAU KHI đã tra đơn bằng siro_lookup_order và xác nhận số tiền hoàn <= total_vnd cùng lý do rõ ràng. "
+                "KHÔNG dùng để tạo phiếu hỗ trợ thường (dùng siro_create_ticket) và không hứa hoàn tiền ngay trước khi quản lý duyệt. "
+                "Đầu ra: {'ok','status':'awaiting_approval','thread_id','approval_request'}; mức 3 (bắt buộc quản lý duyệt). "
+                "Ví dụ: {\"order_id\":\"DH-2026-002\",\"amount_vnd\":3190000,\"reason\":\"Tai nghe lỗi bluetooth trong 7 ngày\",\"idempotency_key\":\"refund-DH-2026-002-01\"}."
+            ),
+            "parameters": _compact_schema(RefundOrderInput),
+        },
+    },
 ]
 
 TOOL_HANDLERS: dict[str, Callable[..., dict[str, Any]]] = {
@@ -838,6 +982,8 @@ TOOL_HANDLERS: dict[str, Callable[..., dict[str, Any]]] = {
     "siro_save_memory": siro_save_memory,
     "siro_load_skill": siro_load_skill,
     "siro_run_return_verifier": siro_run_return_verifier,
+    "siro_search_policy": siro_search_policy,
+    "siro_refund_order": siro_refund_order,
 }
 
 
@@ -848,6 +994,11 @@ def execute_tool(
     orders_file: Path = ORDERS_FILE,
     inventory_file: Path = INVENTORY_FILE,
     tickets_file: Path = TICKETS_FILE,
+    refunds_file: Path = REFUNDS_FILE,
+    checkpoint_db: Path = DEFAULT_REFUND_CHECKPOINT_DB,
+    audit_log_file: Path | None = DEFAULT_AUDIT_LOG_FILE,
+    policies_dir: Path = POLICIES_DIR,
+    policy_index_file: Path = DEFAULT_POLICY_INDEX_FILE,
     skills_dir: Path = DEFAULT_SKILLS_DIR,
     memory_store: CustomerMemoryStore | None = None,
     customer_id: str | None = None,
@@ -920,6 +1071,28 @@ def execute_tool(
                 resource_path=data.resource_path,
                 skills_dir=skills_dir,
             )
+        if tool_name == "siro_search_policy":
+            data = SearchPolicyInput.model_validate(parsed)
+            return siro_search_policy(
+                query=data.query,
+                top_k=data.top_k,
+                policies_dir=policies_dir,
+                index_file=policy_index_file,
+            )
+        if tool_name == "siro_refund_order":
+            data = RefundOrderInput.model_validate(parsed)
+            return siro_refund_order(
+                order_id=data.order_id,
+                amount_vnd=data.amount_vnd,
+                reason=data.reason,
+                idempotency_key=data.idempotency_key,
+                session_id=session_id,
+                allowed_customer_id=allowed_customer_id,
+                orders_file=orders_file,
+                refunds_file=refunds_file,
+                audit_log_file=audit_log_file,
+                checkpoint_db=checkpoint_db,
+            )
         data = RunReturnVerifierInput.model_validate(parsed)
         return siro_run_return_verifier(
             order_id=data.order_id,
@@ -953,6 +1126,11 @@ class LocalToolExecutor:
         orders_file: Path = ORDERS_FILE,
         inventory_file: Path = INVENTORY_FILE,
         tickets_file: Path = TICKETS_FILE,
+        refunds_file: Path = REFUNDS_FILE,
+        checkpoint_db: Path = DEFAULT_REFUND_CHECKPOINT_DB,
+        audit_log_file: Path | None = DEFAULT_AUDIT_LOG_FILE,
+        policies_dir: Path = POLICIES_DIR,
+        policy_index_file: Path = DEFAULT_POLICY_INDEX_FILE,
         skills_dir: Path = DEFAULT_SKILLS_DIR,
         memory_store: CustomerMemoryStore | None = None,
         customer_id: str | None = None,
@@ -962,6 +1140,11 @@ class LocalToolExecutor:
         self.orders_file = orders_file
         self.inventory_file = inventory_file
         self.tickets_file = tickets_file
+        self.refunds_file = refunds_file
+        self.checkpoint_db = checkpoint_db
+        self.audit_log_file = audit_log_file
+        self.policies_dir = policies_dir
+        self.policy_index_file = policy_index_file
         self.skills_dir = skills_dir
         self.memory_store = memory_store
         self.customer_id = customer_id
@@ -975,6 +1158,11 @@ class LocalToolExecutor:
             orders_file=self.orders_file,
             inventory_file=self.inventory_file,
             tickets_file=self.tickets_file,
+            refunds_file=self.refunds_file,
+            checkpoint_db=self.checkpoint_db,
+            audit_log_file=self.audit_log_file,
+            policies_dir=self.policies_dir,
+            policy_index_file=self.policy_index_file,
             skills_dir=self.skills_dir,
             memory_store=self.memory_store,
             customer_id=self.customer_id,

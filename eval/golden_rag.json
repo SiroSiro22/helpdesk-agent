@@ -1,0 +1,58 @@
+[
+  {
+    "id": "rag_01",
+    "query": "Ổ cứng SSD Samsung 990 PRO và màn hình Dell UltraSharp được bảo hành bao nhiêu tháng?",
+    "expect_abstain": false,
+    "expected_doc_ids": ["pol_warranty"],
+    "expected_chunk_ids": ["pol_warranty#1"]
+  },
+  {
+    "id": "rag_02",
+    "query": "Đổi sản phẩm theo nhu cầu cá nhân không lỗi mất phí mở hộp bao nhiêu phần trăm và hàng xả kho có đổi được không?",
+    "expect_abstain": false,
+    "expected_doc_ids": ["pol_return"],
+    "expected_chunk_ids": ["pol_return#2", "pol_return#3"]
+  },
+  {
+    "id": "rag_03",
+    "query": "Quy trình duyệt hoàn tiền trên 500.000đ như thế nào và mất bao nhiêu ngày nhận tiền chuyển khoản ngân hàng?",
+    "expect_abstain": false,
+    "expected_doc_ids": ["pol_refund"],
+    "expected_chunk_ids": ["pol_refund#2", "pol_refund#3"]
+  },
+  {
+    "id": "rag_04",
+    "query": "Đơn hàng bao nhiêu tiền thì được miễn phí vận chuyển và có giao hoả tốc 2 giờ ở TP.HCM không?",
+    "expect_abstain": false,
+    "expected_doc_ids": ["pol_shipping"],
+    "expected_chunk_ids": ["pol_shipping#1", "pol_shipping#2"]
+  },
+  {
+    "id": "rag_05",
+    "query": "Muốn xuất hoá đơn VAT điện tử cần cung cấp thông tin gì và đơn từ bao nhiêu tiền được trả góp 0%?",
+    "expect_abstain": false,
+    "expected_doc_ids": ["pol_billing"],
+    "expected_chunk_ids": ["pol_billing#1", "pol_billing#2"]
+  },
+  {
+    "id": "rag_06",
+    "query": "Đơn đang giao in_transit có huỷ ngay được không và giờ mở cửa chi nhánh SiroTech mấy giờ?",
+    "expect_abstain": false,
+    "expected_doc_ids": ["pol_cancel_modify", "pol_faq"],
+    "expected_chunk_ids": ["pol_cancel_modify#1", "pol_faq#1"]
+  },
+  {
+    "id": "rag_07",
+    "query": "SiroTech có chính sách cho thuê xe máy điện du lịch theo tuần không?",
+    "expect_abstain": true,
+    "expected_doc_ids": [],
+    "expected_chunk_ids": []
+  },
+  {
+    "id": "rag_08",
+    "query": "Thủ tục xin hoàn thuế sân bay Tax Free cho khách du lịch Nhật Bản tại quầy hải quan làm thế nào?",
+    "expect_abstain": true,
+    "expected_doc_ids": [],
+    "expected_chunk_ids": []
+  }
+]

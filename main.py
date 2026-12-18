@@ -9,6 +9,7 @@ Chạy:
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from pathlib import Path
 
@@ -285,10 +286,52 @@ def main() -> int:
         )
 
         cid_label = res.customer_id or "chưa định danh"
+        cite_tag = ""
+        if res.citation_check is not None:
+            cite_status = "PASS" if res.citation_check.get("passed") else "WARN"
+            cite_tag = f" | citations={cite_status}"
         print(
             f"\nAgent [{res.stop_reason} | steps={res.steps_used} | tools={res.tool_calls_used} | "
-            f"tokens={res.total_tokens} | customer={cid_label}]:\n{res.answer}"
+            f"tokens={res.total_tokens} | customer={cid_label}{cite_tag}]:\n{res.answer}"
         )
+
+        if res.stop_reason == "awaiting_approval" and res.pending_approval:
+            req = res.pending_approval.get("approval_request") or {}
+            print("\n" + "=" * 64)
+            print("[CỔNG PHÊ DUYỆT QUẢN LÝ — LangGraph interrupt()]")
+            print("Tham số thực tế sẽ được thực thi nếu duyệt:")
+            print(json.dumps(req, ensure_ascii=False, indent=2))
+            print("=" * 64)
+            try:
+                choice = input("Quản lý chọn [D] Duyệt / [T] Từ chối / [B] Để sau: ").strip().lower()
+            except (EOFError, KeyboardInterrupt):
+                choice = "b"
+
+            if choice in {"d", "duyet", "duyệt", "y", "yes", "approve"}:
+                note = input("Ghi chú quản lý (Enter để bỏ qua): ").strip()
+                outcome = session.resolve_refund_approval(approved=True, approver="manager-cli", note=note)
+                print(f"\n[KẾT QUẢ DUYỆT] {outcome.get('message')}")
+            elif choice in {"t", "tu choi", "từ chối", "n", "no", "reject"}:
+                note = input("Lý do từ chối (Enter để bỏ qua): ").strip()
+                outcome = session.resolve_refund_approval(approved=False, approver="manager-cli", note=note)
+                print(f"\n[KẾT QUẢ TỪ CHỐI] {outcome.get('message')}")
+            else:
+                print(f"\n[ĐÃ GIỮ TRẠNG THÁI CHỜ DUYỆT] thread_id={res.pending_approval.get('thread_id')}")
+
+            session_store.save_session(
+                session_id=session.session_id,
+                customer_id=session.customer_id,
+                history=session.history,
+                last_injected_memory_sig=session._last_injected_memory_sig,
+                name=active_name,
+                stats={
+                    "turns": t.turns,
+                    "total_prompt_tokens": t.total_prompt_tokens,
+                    "total_cached_tokens": t.total_cached_tokens,
+                    "prefix_invalidations": t.prefix_invalidations,
+                    "keep_warm_pings_sent": t.keep_warm_pings_sent,
+                },
+            )
 
     return 0
 
