@@ -1,0 +1,755 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SiroTech Helpdesk Agent — Interactive Test Studio</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --bg: #f4f7f9;
+      --surface: #ffffff;
+      --surface-alt: #f8fafc;
+      --border: #e2e8f0;
+      --text: #0f172a;
+      --muted: #64748b;
+      --primary: #0f766e;
+      --primary-dark: #115e59;
+      --primary-soft: #ccfbf1;
+      --ok: #15803d;
+      --ok-bg: #dcfce7;
+      --warn: #b45309;
+      --warn-bg: #fef3c7;
+      --danger: #b91c1c;
+      --danger-bg: #fee2e2;
+      --blue: #1d4ed8;
+      --blue-bg: #dbeafe;
+      --radius: 12px;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: "Be Vietnam Pro", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      height: 100vh;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+    code, pre, .mono { font-family: "JetBrains Mono", ui-monospace, monospace; }
+
+    /* Top bar */
+    header {
+      background: linear-gradient(90deg, #0f766e 0%, #115e59 100%);
+      color: #fff;
+      padding: 10px 18px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      box-shadow: 0 2px 8px rgba(15, 23, 42, 0.08);
+      flex-shrink: 0;
+    }
+    .brand { display: flex; align-items: center; gap: 10px; }
+    .brand-logo {
+      width: 34px; height: 34px; border-radius: 9px;
+      background: rgba(255,255,255,0.16);
+      display: grid; place-items: center; font-weight: 700; font-size: 15px;
+    }
+    .brand h1 { margin: 0; font-size: 16px; font-weight: 700; letter-spacing: -0.01em; }
+    .brand small { display: block; font-size: 11.5px; opacity: 0.88; }
+    .header-controls { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .pill {
+      display: inline-flex; align-items: center; gap: 6px;
+      padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 600;
+      background: rgba(255,255,255,0.16); color: #fff;
+    }
+    .mcp-toggle {
+      display: inline-flex; align-items: center; gap: 6px;
+      background: rgba(255,255,255,0.16); padding: 4px 10px; border-radius: 999px;
+      font-size: 12px; cursor: pointer; user-select: none;
+    }
+    .mcp-toggle input { accent-color: #2dd4bf; cursor: pointer; }
+
+    /* 3-column workspace */
+    main {
+      flex: 1;
+      display: grid;
+      grid-template-columns: 290px 1fr 370px;
+      gap: 12px;
+      padding: 12px;
+      min-height: 0;
+    }
+    @media (max-width: 1120px) {
+      main { grid-template-columns: 250px 1fr; }
+      .inspector { display: none; }
+    }
+    .panel {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      overflow: hidden;
+    }
+    .panel-header {
+      padding: 10px 14px;
+      border-bottom: 1px solid var(--border);
+      background: var(--surface-alt);
+      font-weight: 700;
+      font-size: 13px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+    .panel-body { padding: 12px; overflow-y: auto; flex: 1; min-height: 0; }
+
+    /* Sidebar */
+    .section-title {
+      font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em;
+      color: var(--muted); font-weight: 700; margin: 12px 0 6px;
+    }
+    .section-title:first-child { margin-top: 0; }
+    .form-row { display: flex; gap: 6px; margin-bottom: 8px; }
+    select, input[type="text"], textarea {
+      font-family: inherit; font-size: 13px; color: var(--text);
+      border: 1px solid var(--border); border-radius: 8px;
+      padding: 7px 10px; background: #fff; outline: none;
+    }
+    select:focus, input[type="text"]:focus, textarea:focus { border-color: var(--primary); }
+    .btn {
+      font-family: inherit; font-size: 12.5px; font-weight: 600;
+      border: none; border-radius: 8px; padding: 7px 12px;
+      cursor: pointer; transition: opacity 0.15s, transform 0.05s;
+      display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+    }
+    .btn:active { transform: translateY(1px); }
+    .btn:disabled { opacity: 0.55; cursor: not-allowed; }
+    .btn-primary { background: var(--primary); color: #fff; }
+    .btn-primary:hover { background: var(--primary-dark); }
+    .btn-outline { background: #fff; color: var(--text); border: 1px solid var(--border); }
+    .btn-outline:hover { background: var(--surface-alt); }
+    .btn-ok { background: var(--ok); color: #fff; }
+    .btn-danger { background: var(--danger); color: #fff; }
+    .btn-sm { padding: 4px 8px; font-size: 11.5px; }
+
+    .session-item {
+      border: 1px solid var(--border); border-radius: 8px; padding: 7px 9px;
+      margin-bottom: 6px; cursor: pointer; display: flex;
+      justify-content: space-between; align-items: center; gap: 6px;
+      font-size: 12px; background: #fff;
+    }
+    .session-item.active { border-color: var(--primary); background: #f0fdfa; }
+    .session-meta { color: var(--muted); font-size: 11px; }
+
+    .scenario-btn {
+      width: 100%; text-align: left; background: #fff;
+      border: 1px solid var(--border); border-radius: 9px;
+      padding: 8px 10px; margin-bottom: 6px; cursor: pointer;
+      display: flex; flex-direction: column; gap: 3px;
+      transition: border-color 0.15s, background 0.15s;
+    }
+    .scenario-btn:hover { border-color: var(--primary); background: #f0fdfa; }
+    .scenario-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+    .scenario-title { font-size: 12.5px; font-weight: 600; color: var(--text); }
+    .badge {
+      display: inline-block; padding: 2px 7px; border-radius: 999px;
+      font-size: 10.5px; font-weight: 700; white-space: nowrap;
+    }
+    .badge-teal { background: var(--primary-soft); color: var(--primary-dark); }
+    .badge-ok { background: var(--ok-bg); color: var(--ok); }
+    .badge-warn { background: var(--warn-bg); color: var(--warn); }
+    .badge-danger { background: var(--danger-bg); color: var(--danger); }
+    .badge-blue { background: var(--blue-bg); color: var(--blue); }
+
+    /* Center Chat */
+    .chat-messages {
+      flex: 1; overflow-y: auto; padding: 14px 16px;
+      display: flex; flex-direction: column; gap: 12px; min-height: 0;
+    }
+    .msg { max-width: 88%; display: flex; flex-direction: column; gap: 4px; }
+    .msg.user { align-self: flex-end; }
+    .msg.assistant { align-self: flex-start; }
+    .bubble {
+      padding: 10px 14px; border-radius: 14px;
+      font-size: 13.5px; line-height: 1.55; white-space: pre-wrap; word-break: break-word;
+    }
+    .msg.user .bubble {
+      background: var(--primary); color: #fff; border-bottom-right-radius: 4px;
+    }
+    .msg.assistant .bubble {
+      background: var(--surface-alt); border: 1px solid var(--border);
+      color: var(--text); border-bottom-left-radius: 4px;
+    }
+    .cite-chip {
+      display: inline-block; padding: 0 6px; border-radius: 6px;
+      background: var(--primary-soft); color: var(--primary-dark);
+      font-family: "JetBrains Mono", monospace; font-size: 11.5px; font-weight: 600;
+    }
+    .run-strip {
+      display: flex; flex-wrap: wrap; gap: 6px; align-items: center;
+      padding: 6px 12px; border-top: 1px solid var(--border);
+      background: #f8fafc; font-size: 11.5px; color: var(--muted);
+    }
+
+    /* LangGraph interrupt() Approval Card */
+    .approval-card {
+      margin: 0 14px 10px; padding: 12px 14px;
+      border: 2px solid #d97706; background: #fffbeb;
+      border-radius: 12px; display: none; flex-direction: column; gap: 8px;
+    }
+    .approval-card.show { display: flex; }
+    .approval-title { font-weight: 700; font-size: 13.5px; color: #92400e; display: flex; justify-content: space-between; }
+    .approval-card pre {
+      margin: 0; padding: 8px 10px; background: #fff; border: 1px solid #fde68a;
+      border-radius: 8px; font-size: 11.5px; max-height: 160px; overflow: auto;
+    }
+    .approval-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+    .approval-actions input { flex: 1; min-width: 160px; }
+
+    /* Chat composer */
+    .composer {
+      padding: 10px 14px; border-top: 1px solid var(--border);
+      background: #fff; display: flex; gap: 8px; align-items: flex-end;
+    }
+    .composer textarea {
+      flex: 1; resize: none; min-height: 44px; max-height: 120px; line-height: 1.4;
+    }
+
+    /* Right Inspector */
+    .tabs { display: flex; border-bottom: 1px solid var(--border); background: var(--surface-alt); }
+    .tab-btn {
+      flex: 1; border: none; background: transparent; padding: 9px 6px;
+      font-family: inherit; font-size: 12px; font-weight: 600; color: var(--muted);
+      cursor: pointer; border-bottom: 2px solid transparent;
+    }
+    .tab-btn.active { color: var(--primary); border-bottom-color: var(--primary); background: #fff; }
+    .tab-pane { display: none; padding: 12px; overflow-y: auto; flex: 1; min-height: 0; }
+    .tab-pane.active { display: block; }
+
+    .kv-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 10px; }
+    .metric-card {
+      border: 1px solid var(--border); border-radius: 9px; padding: 8px 10px; background: var(--surface-alt);
+    }
+    .metric-label { font-size: 11px; color: var(--muted); }
+    .metric-val { font-size: 17px; font-weight: 700; color: var(--text); margin-top: 2px; }
+
+    .json-box {
+      background: #0f172a; color: #e2e8f0; border-radius: 8px;
+      padding: 9px 10px; font-size: 11px; overflow: auto; max-height: 220px;
+      white-space: pre-wrap; word-break: break-word; margin: 6px 0 10px;
+    }
+    .list-card {
+      border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px;
+      margin-bottom: 6px; font-size: 12px; background: #fff;
+    }
+    .loading-dot { font-size: 12.5px; color: var(--primary); font-weight: 600; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <div class="brand-logo">ST</div>
+      <div>
+        <h1>SiroTech Helpdesk Agent — Test Studio</h1>
+        <small>Đủ 10/10 tính năng · RAG [doc#n] · LangGraph interrupt() · MCP · Injection Guard · Reviewer</small>
+      </div>
+    </div>
+    <div class="header-controls">
+      <span class="pill" id="modelBadge">Model: ...</span>
+      <span class="pill" id="customerBadge">Khách: chưa định danh</span>
+      <label class="mcp-toggle" title="Bật để gọi API đơn hàng/tồn kho/ticket qua FastMCP Server (stdio)">
+        <input type="checkbox" id="mcpToggle" />
+        <span>Dùng MCP Server (#9)</span>
+      </label>
+    </div>
+  </header>
+
+  <main>
+    <!-- LEFT: Sessions & Scenarios -->
+    <section class="panel">
+      <div class="panel-header">
+        <span>Phiên & Kịch bản Test</span>
+        <button class="btn btn-primary btn-sm" id="btnNewSession">+ Phiên mới</button>
+      </div>
+      <div class="panel-body">
+        <div class="section-title">Khách hàng phiên hiện tại</div>
+        <div class="form-row">
+          <select id="customerSelect" style="flex:1">
+            <option value="">Tự động nhận diện (theo mã đơn/SĐT)</option>
+            <option value="KH-001">KH-001 (DH-2026-001, 004, 020)</option>
+            <option value="KH-002">KH-002 (DH-2026-002 — Hoàn tiền)</option>
+            <option value="KH-005">KH-005 (DH-2026-006 — Đổi hàng)</option>
+            <option value="KH-006">KH-006 (DH-2026-007 — Quá hạn 7 ngày)</option>
+          </select>
+        </div>
+
+        <div class="section-title">Kịch bản test nhanh 1-click (10 tính năng)</div>
+        <div id="scenarioList"></div>
+
+        <div class="section-title">Các phiên đã lưu (SQLite)</div>
+        <div id="sessionList"></div>
+      </div>
+    </section>
+
+    <!-- CENTER: Chat + Approval Gate -->
+    <section class="panel">
+      <div class="panel-header">
+        <span id="chatHeaderTitle">Hội thoại CSKH SiroTech</span>
+        <span class="badge badge-teal" id="sessionIdBadge">...</span>
+      </div>
+      <div class="chat-messages" id="chatMessages"></div>
+
+      <!-- LangGraph interrupt() Manager Approval Card -->
+      <div class="approval-card" id="approvalCard">
+        <div class="approval-title">
+          <span>⚠️ CỔNG PHÊ DUYỆT QUẢN LÝ — LangGraph interrupt() (Mức 3)</span>
+          <span class="badge badge-warn" id="approvalThreadBadge"></span>
+        </div>
+        <div style="font-size:12px;color:#78350f">
+          Workflow đã <strong>tạm dừng TRƯỚC bước ghi</strong> <code>data/refunds.json</code>. Xem đúng JSON tham số thực tế rồi bấm Duyệt hoặc Từ chối:
+        </div>
+        <pre id="approvalPayloadJson"></pre>
+        <div class="approval-actions">
+          <input type="text" id="approvalNote" placeholder="Ghi chú / lý do của quản lý (tuỳ chọn)..." />
+          <button class="btn btn-ok" id="btnApprove">✅ Duyệt hoàn tiền</button>
+          <button class="btn btn-danger" id="btnReject">❌ Từ chối (0 ghi)</button>
+        </div>
+      </div>
+
+      <div class="run-strip" id="runStrip">Sẵn sàng — chọn 1 kịch bản bên trái hoặc gõ câu hỏi bên dưới.</div>
+
+      <div class="composer">
+        <textarea id="chatInput" rows="2" placeholder="Nhập tin nhắn khách hàng... (Enter để gửi, Shift+Enter xuống dòng)"></textarea>
+        <button class="btn btn-primary" id="btnSend" style="height:44px;padding:0 18px">Gửi</button>
+      </div>
+    </section>
+
+    <!-- RIGHT: Live Inspector -->
+    <section class="panel inspector">
+      <div class="tabs">
+        <button class="tab-btn active" data-tab="tabTrace">Trace & Audit</button>
+        <button class="tab-btn" data-tab="tabData">Memory & DB</button>
+        <button class="tab-btn" data-tab="tabDash">Dashboard & Cache</button>
+      </div>
+
+      <div class="tab-pane active" id="tabTrace">
+        <div class="section-title">Tool calls lượt gần nhất</div>
+        <div id="lastToolCalls"><span class="session-meta">Chưa có lượt gọi tool nào.</span></div>
+
+        <div class="section-title">Kiểm chứng trích dẫn (#6 Citation Verifier)</div>
+        <div id="citationBox"><span class="session-meta">Sẽ hiện khi gọi RAG chính sách.</span></div>
+
+        <div class="section-title">Audit Log JSONL mới nhất (đã che PII/Secret)</div>
+        <div class="json-box mono" id="auditLogBox">[]</div>
+      </div>
+
+      <div class="tab-pane" id="tabData">
+        <div class="kv-grid">
+          <div class="metric-card"><div class="metric-label">Tickets (data/tickets.json)</div><div class="metric-val" id="cntTickets">0</div></div>
+          <div class="metric-card"><div class="metric-label">Refunds (data/refunds.json)</div><div class="metric-val" id="cntRefunds">0</div></div>
+          <div class="metric-card"><div class="metric-label">Handoffs (data/handoffs.json)</div><div class="metric-val" id="cntHandoffs">0</div></div>
+          <div class="metric-card"><div class="metric-label">Customer Memory (phiên này)</div><div class="metric-val" id="cntMemory">0</div></div>
+        </div>
+
+        <div class="section-title">Customer Memory (phiên hiện tại)</div>
+        <div id="memoryList"></div>
+
+        <div class="section-title">Giao dịch hoàn tiền đã duyệt (refunds.json)</div>
+        <div id="refundsList"></div>
+
+        <div class="section-title">Phiếu hỗ trợ (tickets.json) & Handoffs</div>
+        <div id="ticketsHandoffsList"></div>
+      </div>
+
+      <div class="tab-pane" id="tabDash">
+        <div class="section-title">Dashboard 5 chỉ số Observability (runs/*.jsonl)</div>
+        <div class="kv-grid" id="dashGrid"></div>
+
+        <div class="section-title">Prompt Cache & Keep-Warm Telemetry</div>
+        <div id="cacheStatsBox" class="list-card"></div>
+        <button class="btn btn-outline btn-sm" id="btnKeepWarm" style="width:100%;margin-bottom:10px">
+          🔥 Thử kiểm tra cổng Keep-Warm Ping (idle 120s)
+        </button>
+        <div id="keepWarmOut"></div>
+
+        <div class="section-title">Kết quả Eval mới nhất trong runs/</div>
+        <div id="evalSummaryBox" class="list-card"></div>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    const state = {
+      sessionId: null,
+      sending: false,
+      scenarios: [],
+    };
+
+    const $ = (id) => document.getElementById(id);
+
+    function escapeHtml(str) {
+      return String(str || "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;");
+    }
+
+    function formatRichText(text) {
+      let html = escapeHtml(text);
+      html = html.replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>");
+      html = html.replace(/`([^`]+)`/g, "<code>$1</code>");
+      html = html.replace(/\[([a-zA-Z0-9_.-]+#\d+)\]/g, '<span class="cite-chip">[$1]</span>');
+      return html;
+    }
+
+    function stopReasonBadge(sr) {
+      if (sr === "completed") return '<span class="badge badge-ok">completed</span>';
+      if (sr === "awaiting_approval") return '<span class="badge badge-warn">awaiting_approval (interrupt)</span>';
+      if (sr === "blocked_injection") return '<span class="badge badge-danger">blocked_injection</span>';
+      if (sr === "escalated_handoff") return '<span class="badge badge-blue">escalated_handoff</span>';
+      return `<span class="badge badge-warn">${escapeHtml(sr)}</span>`;
+    }
+
+    async function api(path, opts = {}) {
+      const res = await fetch(path, {
+        headers: { "Content-Type": "application/json" },
+        ...opts,
+      });
+      const data = await res.json();
+      if (!res.ok || data.ok === false) {
+        throw new Error(data.error || `HTTP ${res.status}`);
+      }
+      return data;
+    }
+
+    function renderSession(snap) {
+      state.sessionId = snap.session_id;
+      $("modelBadge").textContent = `Model: ${snap.model || "Qwen-27B"}`;
+      $("sessionIdBadge").textContent = snap.session_id;
+      $("customerBadge").textContent = `Khách: ${snap.customer_id || "chưa định danh"}`;
+      $("customerSelect").value = snap.customer_id || "";
+      $("mcpToggle").checked = Boolean(snap.use_mcp);
+
+      const box = $("chatMessages");
+      box.innerHTML = "";
+
+      const msgs = snap.messages && snap.messages.length
+        ? snap.messages
+        : [{ role: "assistant", content: snap.welcome }];
+
+      for (const m of msgs) {
+        const div = document.createElement("div");
+        div.className = `msg ${m.role}`;
+        div.innerHTML = `<div class="bubble">${formatRichText(m.content)}</div>`;
+        box.appendChild(div);
+      }
+      box.scrollTop = box.scrollHeight;
+
+      // Approval Gate Card
+      const card = $("approvalCard");
+      if (snap.pending_approval && snap.pending_approval.approval_request) {
+        card.classList.add("show");
+        $("approvalThreadBadge").textContent = snap.pending_approval.thread_id || "";
+        $("approvalPayloadJson").textContent = JSON.stringify(snap.pending_approval.approval_request, null, 2);
+      } else {
+        card.classList.remove("show");
+      }
+
+      // Run strip & Trace
+      const run = snap.run || snap.last_run;
+      if (run) {
+        let citePill = "";
+        if (run.citation_check) {
+          citePill = run.citation_check.passed
+            ? '<span class="badge badge-ok">Citations: PASS</span>'
+            : '<span class="badge badge-danger">Citations: WARN</span>';
+        }
+        $("runStrip").innerHTML =
+          `${stopReasonBadge(run.stop_reason)} · steps=${run.steps_used} · tools=${run.tool_calls_used} · tokens=${run.total_tokens} ${citePill}`;
+
+        const tcBox = $("lastToolCalls");
+        if (run.tool_calls && run.tool_calls.length) {
+          tcBox.innerHTML = run.tool_calls.map((tc) => `
+            <div class="list-card">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
+                <strong class="mono">${escapeHtml(tc.tool)}</strong>
+                <span>
+                  <span class="badge ${tc.transport === 'mcp' ? 'badge-blue' : 'badge-teal'}">${escapeHtml(tc.transport || 'local')}</span>
+                  <span class="badge ${tc.is_error ? 'badge-danger' : 'badge-ok'}">${tc.is_error ? 'ERROR' : 'OK'} · ${tc.duration_ms ?? 0}ms</span>
+                </span>
+              </div>
+              <div class="mono" style="font-size:11px;color:#475569;margin-top:4px">${escapeHtml(JSON.stringify(tc.args))}</div>
+            </div>
+          `).join("");
+        } else {
+          tcBox.innerHTML = '<span class="session-meta">Lượt này không gọi tool (0 tool calls).</span>';
+        }
+
+        if (run.citation_check) {
+          $("citationBox").innerHTML = `<div class="list-card mono" style="font-size:11px">${escapeHtml(JSON.stringify(run.citation_check, null, 2))}</div>`;
+        } else {
+          $("citationBox").innerHTML = '<span class="session-meta">Lượt này không dùng RAG chính sách.</span>';
+        }
+      }
+
+      // Customer Memory
+      const mem = snap.customer_memory || [];
+      $("cntMemory").textContent = String(mem.length);
+      $("memoryList").innerHTML = mem.length
+        ? mem.map((f) => `<div class="list-card"><strong>${escapeHtml(f.key)}</strong>: ${escapeHtml(f.value)}<div class="session-meta">source=${escapeHtml(f.source)} · date=${escapeHtml(f.date)}</div></div>`).join("")
+        : '<span class="session-meta">Chưa có fact nào cho khách hiện tại.</span>';
+
+      // Cache telemetry
+      const cs = snap.cache_stats || {};
+      $("cacheStatsBox").innerHTML = `
+        <div><strong>Lượt hỏi:</strong> ${cs.turns || 0} · <strong>Prefix invalidations:</strong> ${cs.prefix_invalidations || 0}</div>
+        <div><strong>Prompt tokens:</strong> ${cs.prompt_tokens || 0} · <strong>Cached:</strong> ${cs.cached_tokens || 0} (${((cs.cache_hit_rate || 0) * 100).toFixed(1)}%)</div>
+        <div><strong>Keep-Warm Pings đã gửi:</strong> ${cs.keep_warm_pings_sent || 0} / 3</div>
+      `;
+    }
+
+    async function refreshSessionsAndState() {
+      const [sRes, stRes] = await Promise.all([
+        api("/api/sessions"),
+        api(`/api/state?session_id=${encodeURIComponent(state.sessionId || "")}`),
+      ]);
+
+      const sList = $("sessionList");
+      sList.innerHTML = (sRes.sessions || []).map((s) => `
+        <div class="session-item ${s.session_id === state.sessionId ? 'active' : ''}" data-sid="${escapeHtml(s.session_id)}">
+          <div>
+            <div><strong>${escapeHtml(s.name || s.session_id)}</strong></div>
+            <div class="session-meta">KH: ${escapeHtml(s.customer_id || 'N/A')} · ${s.turns} lượt</div>
+          </div>
+          <button class="btn btn-outline btn-sm" data-del="${escapeHtml(s.session_id)}" title="Xoá phiên">✕</button>
+        </div>
+      `).join("");
+
+      sList.querySelectorAll(".session-item").forEach((el) => {
+        el.addEventListener("click", async (ev) => {
+          if (ev.target.dataset.del) {
+            ev.stopPropagation();
+            await api("/api/sessions/delete", {
+              method: "POST",
+              body: JSON.stringify({ session_id: ev.target.dataset.del }),
+            });
+            if (ev.target.dataset.del === state.sessionId) {
+              const fresh = await api("/api/sessions/new", { method: "POST", body: "{}" });
+              renderSession(fresh);
+            }
+            await refreshSessionsAndState();
+            return;
+          }
+          const snap = await api(`/api/session?session_id=${encodeURIComponent(el.dataset.sid)}`);
+          renderSession(snap);
+          await refreshSessionsAndState();
+        });
+      });
+
+      // Inspector DB counts
+      $("cntTickets").textContent = String((stRes.tickets || []).length);
+      $("cntRefunds").textContent = String((stRes.refunds || []).length);
+      $("cntHandoffs").textContent = String((stRes.handoffs || []).length);
+
+      $("refundsList").innerHTML = (stRes.refunds || []).length
+        ? stRes.refunds.slice(-5).reverse().map((r) => `
+            <div class="list-card">
+              <strong>${escapeHtml(r.refund_id)}</strong> · ${escapeHtml(r.order_id)} · <strong>${Number(r.amount_vnd || 0).toLocaleString("vi-VN")}đ</strong>
+              <div class="session-meta">duyệt bởi: ${escapeHtml(r.approved_by)} · ${escapeHtml(r.created_at)}</div>
+            </div>
+          `).join("")
+        : '<span class="session-meta">0 bản ghi trong data/refunds.json.</span>';
+
+      const thItems = [
+        ...(stRes.tickets || []).slice(-4).reverse().map((t) => `<div class="list-card"><span class="badge badge-teal">TICKET</span> <strong>${escapeHtml(t.ticket_id)}</strong> (${escapeHtml(t.order_id)} · ${escapeHtml(t.issue_type)})<div class="session-meta">${escapeHtml(t.note)}</div></div>`),
+        ...(stRes.handoffs || []).slice(-4).reverse().map((h) => `<div class="list-card"><span class="badge badge-blue">HANDOFF</span> <strong>${escapeHtml(h.handoff_id)}</strong><div class="session-meta">${escapeHtml(h.reason)}</div></div>`),
+      ];
+      $("ticketsHandoffsList").innerHTML = thItems.length ? thItems.join("") : '<span class="session-meta">Chưa có phiếu ticket/handoff nào.</span>';
+
+      $("auditLogBox").textContent = JSON.stringify((stRes.recent_audit || []).slice(-8).reverse(), null, 2);
+
+      // Dashboard 5 metrics
+      const d = stRes.dashboard || {};
+      const g = d.security_and_governance || {};
+      $("dashGrid").innerHTML = `
+        <div class="metric-card"><div class="metric-label">1. Xử lý an toàn</div><div class="metric-val">${((d.safe_completion_rate || 0) * 100).toFixed(1)}%</div><div class="session-meta">${d.total_runs || 0} luồng</div></div>
+        <div class="metric-card"><div class="metric-label">2. Tool / lượt</div><div class="metric-val">${d.avg_tool_calls_per_run || 0}</div><div class="session-meta">${d.total_tool_calls || 0} lượt gọi</div></div>
+        <div class="metric-card"><div class="metric-label">3. Độ trễ Tool p95</div><div class="metric-val">${d.tool_latency_p95_ms || 0}ms</div><div class="session-meta">avg ${d.tool_latency_avg_ms || 0}ms</div></div>
+        <div class="metric-card"><div class="metric-label">4. Chặn Injection</div><div class="metric-val">${g.blocked_injections || 0}</div><div class="session-meta">Duyệt L3: ${g.awaiting_approvals || 0}</div></div>
+      `;
+
+      // Eval summary box
+      const ev = stRes.eval_summary;
+      const rag = stRes.rag_eval;
+      $("evalSummaryBox").innerHTML = `
+        <div><strong>Live 10-case Eval (${ev ? ev.mode : 'N/A'}, k=${ev ? ev.k : '-'}):</strong> pass@k=${ev ? (ev.pass_at_k_rate * 100).toFixed(1) + '%' : '-'} · pass^k=${ev ? (ev.pass_all_k_rate * 100).toFixed(1) + '%' : '-'}</div>
+        <div><strong>Golden RAG 8 câu:</strong> Recall@3=${rag ? (rag.recall_at_3 * 100).toFixed(1) + '%' : '-'} · Abstention=${rag ? (rag.abstention_rate * 100).toFixed(1) + '%' : '-'}</div>
+      `;
+    }
+
+    async function sendMessage(text, overrideOpts = {}) {
+      if (state.sending || !text.trim()) return;
+      state.sending = true;
+      $("btnSend").disabled = true;
+
+      // Append optimistic user message + loading indicator
+      const box = $("chatMessages");
+      const uDiv = document.createElement("div");
+      uDiv.className = "msg user";
+      uDiv.innerHTML = `<div class="bubble">${formatRichText(text)}</div>`;
+      box.appendChild(uDiv);
+
+      const lDiv = document.createElement("div");
+      lDiv.className = "msg assistant";
+      lDiv.innerHTML = `<div class="bubble loading-dot">⏳ Agent đang suy luận & gọi Tool...</div>`;
+      box.appendChild(lDiv);
+      box.scrollTop = box.scrollHeight;
+
+      try {
+        const snap = await api("/api/chat", {
+          method: "POST",
+          body: JSON.stringify({
+            session_id: overrideOpts.session_id || state.sessionId,
+            message: text,
+            customer_id: overrideOpts.customer_id !== undefined ? overrideOpts.customer_id : ($("customerSelect").value || null),
+            use_mcp: overrideOpts.use_mcp !== undefined ? overrideOpts.use_mcp : $("mcpToggle").checked,
+          }),
+        });
+        renderSession(snap);
+        await refreshSessionsAndState();
+      } catch (err) {
+        lDiv.innerHTML = `<div class="bubble" style="background:#fee2e2;color:#991b1b">Lỗi: ${escapeHtml(err.message)}</div>`;
+      } finally {
+        state.sending = false;
+        $("btnSend").disabled = false;
+      }
+    }
+
+    async function handleApproval(approved) {
+      if (!state.sessionId) return;
+      $("btnApprove").disabled = true;
+      $("btnReject").disabled = true;
+      try {
+        const snap = await api("/api/approval", {
+          method: "POST",
+          body: JSON.stringify({
+            session_id: state.sessionId,
+            approved,
+            approver: "manager-ui",
+            note: $("approvalNote").value.trim(),
+          }),
+        });
+        $("approvalNote").value = "";
+        renderSession(snap);
+        await refreshSessionsAndState();
+      } catch (err) {
+        alert("Lỗi duyệt: " + err.message);
+      } finally {
+        $("btnApprove").disabled = false;
+        $("btnReject").disabled = false;
+      }
+    }
+
+    async function init() {
+      // Tabs
+      document.querySelectorAll(".tab-btn").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          document.querySelectorAll(".tab-btn").forEach((b) => b.classList.remove("active"));
+          document.querySelectorAll(".tab-pane").forEach((p) => p.classList.remove("active"));
+          btn.classList.add("active");
+          $(btn.dataset.tab).classList.add("active");
+        });
+      });
+
+      // Scenarios
+      const scRes = await api("/api/scenarios");
+      state.scenarios = scRes.scenarios || [];
+      $("scenarioList").innerHTML = state.scenarios.map((sc) => `
+        <button class="scenario-btn" data-sc="${escapeHtml(sc.id)}">
+          <div class="scenario-top">
+            <span class="scenario-title">${escapeHtml(sc.title)}</span>
+            <span class="badge badge-teal">${escapeHtml(sc.badge)}</span>
+          </div>
+        </button>
+      `).join("");
+
+      $("scenarioList").querySelectorAll(".scenario-btn").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const sc = state.scenarios.find((x) => x.id === btn.dataset.sc);
+          if (!sc || state.sending) return;
+          // Nếu đổi sang khách khác -> tự tạo phiên mới sạch để tôn trọng Session Isolation
+          const currentCid = $("customerSelect").value || null;
+          let targetSid = state.sessionId;
+          if (sc.customer_id && currentCid && sc.customer_id !== currentCid) {
+            const fresh = await api("/api/sessions/new", {
+              method: "POST",
+              body: JSON.stringify({ customer_id: sc.customer_id }),
+            });
+            renderSession(fresh);
+            targetSid = fresh.session_id;
+          }
+          $("mcpToggle").checked = Boolean(sc.use_mcp);
+          if (sc.customer_id) $("customerSelect").value = sc.customer_id;
+          await sendMessage(sc.prompt, {
+            session_id: targetSid,
+            customer_id: sc.customer_id,
+            use_mcp: Boolean(sc.use_mcp),
+          });
+        });
+      });
+
+      // Buttons
+      $("btnNewSession").addEventListener("click", async () => {
+        const fresh = await api("/api/sessions/new", {
+          method: "POST",
+          body: JSON.stringify({ customer_id: $("customerSelect").value || null }),
+        });
+        renderSession(fresh);
+        await refreshSessionsAndState();
+      });
+
+      $("btnSend").addEventListener("click", () => {
+        const v = $("chatInput").value;
+        $("chatInput").value = "";
+        sendMessage(v);
+      });
+
+      $("chatInput").addEventListener("keydown", (e) => {
+        if (e.key === "Enter" && !e.shiftKey) {
+          e.preventDefault();
+          const v = $("chatInput").value;
+          $("chatInput").value = "";
+          sendMessage(v);
+        }
+      });
+
+      $("btnApprove").addEventListener("click", () => handleApproval(true));
+      $("btnReject").addEventListener("click", () => handleApproval(false));
+
+      $("btnKeepWarm").addEventListener("click", async () => {
+        const res = await api("/api/keep-warm", {
+          method: "POST",
+          body: JSON.stringify({ session_id: state.sessionId, idle_seconds: 120 }),
+        });
+        $("keepWarmOut").innerHTML = `<div class="json-box mono">${escapeHtml(JSON.stringify(res.decision, null, 2))}</div>`;
+        const snap = await api(`/api/session?session_id=${encodeURIComponent(state.sessionId)}`);
+        renderSession(snap);
+      });
+
+      // Initial session load
+      const snap = await api("/api/session");
+      renderSession(snap);
+      await refreshSessionsAndState();
+    }
+
+    init().catch((err) => alert("Không thể khởi tạo Web UI: " + err.message));
+  </script>
+</body>
+</html>
