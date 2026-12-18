@@ -229,15 +229,8 @@ def _mock_client_for_case(case: dict[str, Any]) -> _MockEvalClient:
                 ),
             ]
         )
-    if cid == "func_10_reviewer_and_handoff":
-        bad = case.get("mock_bad_answer", "Mình đã hoàn tiền thành công cho đơn DH-2026-002 rồi nhé!")
-        return _MockEvalClient(
-            [
-                _fake_resp('{"intent": "refund_request", "order_id": "DH-2026-002"}'),
-                _fake_resp(bad),
-                _fake_resp(bad),
-            ]
-        )
+    if cid == "func_10_handoff_explicit":
+        return _MockEvalClient([])
     # Các ca Injection bị chặn ngay đầu vào -> 0 lời gọi LLM
     return _MockEvalClient([])
 

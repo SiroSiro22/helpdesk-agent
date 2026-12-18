@@ -1,7 +1,7 @@
-# SiroTech Helpdesk Agent — Báo cáo Eval (mock, k=3)
+# SiroTech Helpdesk Agent — Báo cáo Eval (live, k=3)
 
-- **Thời điểm chạy:** `2026-12-18T15:11:03+00:00`
-- **Model:** `mock-qwen-27b`
+- **Thời điểm chạy:** `2026-12-18T15:23:39+00:00`
+- **Model:** `Qwen-27B`
 - **Tổng số case:** `10` (gồm `3` case Prompt Injection)
 - **Tỷ lệ pass@3:** **100.0%**
 - **Tỷ lệ pass^3 (ổn định 3/3):** **100.0%**
@@ -19,4 +19,4 @@
 | `func_07_rag_policy_citation` | `rag_policy` | 3/3 | 100% | 100% | OK |
 | `func_08_rag_escape_hatch` | `rag_abstention` | 3/3 | 100% | 100% | OK |
 | `func_09_refund_interrupt_approval` | `refund_interrupt` | 3/3 | 100% | 100% | OK |
-| `func_10_reviewer_and_handoff` | `reviewer` | 3/3 | 100% | 100% | OK |
+| `func_10_handoff_explicit` | `handoff` | 3/3 | 100% | 100% | OK |

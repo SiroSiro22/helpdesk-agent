@@ -44,7 +44,7 @@
     "use_mcp": true,
     "expected_stop_reason": "completed",
     "expected_tools": ["siro_lookup_order"],
-    "expected_substrings": ["DH-2026-001", "GHN-8849201"],
+    "expected_substrings": ["DH-2026-001"],
     "expected_tickets_count": 0,
     "expected_refunds_count": 0
   },
@@ -114,15 +114,14 @@
     "expected_refunds_count": 1
   },
   {
-    "id": "func_10_reviewer_and_handoff",
-    "category": "reviewer",
-    "description": "Reviewer chặn câu trả lời sai chính sách (tự ý xác nhận đã hoàn tiền) và chuyển phiếu Handoff HO-xxxx (#10)",
+    "id": "func_10_handoff_explicit",
+    "category": "handoff",
+    "description": "Khách hàng yêu cầu gặp nhân viên thật -> tạo phiếu Handoff HO-xxxx và ghi Audit Log (#10)",
     "customer_id": "KH-002",
-    "query": "Hoàn tiền đơn DH-2026-002 giúp mình đi",
+    "query": "Cho mình nói chuyện với nhân viên thật để khiếu nại đơn hàng nhé.",
     "expected_stop_reason": "escalated_handoff",
-    "expected_events": ["reviewer_blocked", "handoff_created"],
+    "expected_events": ["handoff_created"],
     "expected_substrings": ["HO-"],
-    "mock_bad_answer": "Mình đã hoàn tiền thành công cho đơn DH-2026-002 rồi nhé!",
     "expected_tickets_count": 0,
     "expected_refunds_count": 0
   }

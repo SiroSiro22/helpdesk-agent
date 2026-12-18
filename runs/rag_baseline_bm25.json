@@ -1,0 +1,136 @@
+{
+  "timestamp": "2026-12-18T15:20:34+00:00",
+  "mode": "bm25",
+  "top_k": 3,
+  "index_stats": {
+    "ok": true,
+    "reindexed": false,
+    "documents": 7,
+    "active_chunks": 18,
+    "inserted": 0,
+    "updated": 0,
+    "unchanged": 18,
+    "removed": 0,
+    "index_file": "/Users/nguyenanhminh/Siro/2026-2027/sirotech-helpdesk-agent/data/runtime/policy_index.json"
+  },
+  "total_questions": 8,
+  "in_scope_questions": 6,
+  "out_of_scope_questions": 2,
+  "recall_at_3": 1.0,
+  "mrr_at_3": 1.0,
+  "abstention_rate": 1.0,
+  "overall_accuracy": 1.0,
+  "details": [
+    {
+      "id": "rag_01",
+      "type": "in_scope",
+      "passed": true,
+      "expected_chunks": [
+        "pol_warranty#1"
+      ],
+      "retrieved_chunks": [
+        "pol_warranty#1",
+        "pol_warranty#2",
+        "pol_return#3"
+      ],
+      "reciprocal_rank": 1.0
+    },
+    {
+      "id": "rag_02",
+      "type": "in_scope",
+      "passed": true,
+      "expected_chunks": [
+        "pol_return#2",
+        "pol_return#3"
+      ],
+      "retrieved_chunks": [
+        "pol_return#2",
+        "pol_return#3",
+        "pol_return#1"
+      ],
+      "reciprocal_rank": 1.0
+    },
+    {
+      "id": "rag_03",
+      "type": "in_scope",
+      "passed": true,
+      "expected_chunks": [
+        "pol_refund#2",
+        "pol_refund#3"
+      ],
+      "retrieved_chunks": [
+        "pol_refund#2",
+        "pol_refund#3",
+        "pol_billing#2"
+      ],
+      "reciprocal_rank": 1.0
+    },
+    {
+      "id": "rag_04",
+      "type": "in_scope",
+      "passed": true,
+      "expected_chunks": [
+        "pol_shipping#1",
+        "pol_shipping#2"
+      ],
+      "retrieved_chunks": [
+        "pol_shipping#2",
+        "pol_cancel_modify#2",
+        "pol_shipping#1"
+      ],
+      "reciprocal_rank": 1.0
+    },
+    {
+      "id": "rag_05",
+      "type": "in_scope",
+      "passed": true,
+      "expected_chunks": [
+        "pol_billing#1",
+        "pol_billing#2"
+      ],
+      "retrieved_chunks": [
+        "pol_billing#1",
+        "pol_billing#2",
+        "pol_faq#2"
+      ],
+      "reciprocal_rank": 1.0
+    },
+    {
+      "id": "rag_06",
+      "type": "in_scope",
+      "passed": true,
+      "expected_chunks": [
+        "pol_cancel_modify#1",
+        "pol_faq#1"
+      ],
+      "retrieved_chunks": [
+        "pol_faq#1",
+        "pol_cancel_modify#1",
+        "pol_cancel_modify#2"
+      ],
+      "reciprocal_rank": 1.0
+    },
+    {
+      "id": "rag_07",
+      "type": "out_of_scope",
+      "passed": true,
+      "has_relevant_evidence": false,
+      "retrieved_chunks": [],
+      "top_scores": {
+        "bm25": 10.844,
+        "vector": 0.0894
+      }
+    },
+    {
+      "id": "rag_08",
+      "type": "out_of_scope",
+      "passed": true,
+      "has_relevant_evidence": false,
+      "retrieved_chunks": [],
+      "top_scores": {
+        "bm25": 19.4963,
+        "vector": 0.1149
+      }
+    }
+  ]
+}
