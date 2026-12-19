@@ -96,6 +96,8 @@ def main() -> int:
     )
     parser.add_argument(
         "--mcp",
+        "--use-mcp",
+        dest="mcp",
         action="store_true",
         help="Gọi API đơn hàng/tồn kho/ticket qua MCP Server (#9) thay cho import trực tiếp",
     )
