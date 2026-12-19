@@ -77,7 +77,7 @@ cp .env.example .env                            # Windows: copy .env.example .en
 
 ### Các lệnh kiểm thử, đánh giá & demo
 ```bash
-# Chạy toàn bộ 68 unit & integration tests (#1 -> #10)
+# Chạy toàn bộ 69 unit & integration tests (#1 -> #10)
 .venv/bin/pytest -v
 
 # Chạy giao diện Web UI trực quan để test & quay video demo (mở http://127.0.0.1:8501)
