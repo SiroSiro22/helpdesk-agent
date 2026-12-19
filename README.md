@@ -125,10 +125,18 @@ cp .env.example .env                            # Windows: copy .env.example .en
 | `func_09_refund_interrupt_approval` | `#7` LangGraph `interrupt()` Từ chối (0) & Duyệt (1) | 3/3 | 100% | 100% | OK |
 | `func_10_handoff_explicit` | `#10` Handoff nhân viên thật (`HO-xxxx`) | 3/3 | 100% | 100% | OK |
 
-### 5.2. Đánh giá Golden RAG 8 câu (`runs/rag_eval.json` vs `runs/rag_baseline_bm25.json`)
-- **Kho index:** `7` tài liệu chính sách (`data/policies/*.md`) → `18` chunks `[pol_...#n]` (idempotent, 0 dữ liệu đơn hàng/tồn kho).
-- **Recall@3 (6 câu trong phạm vi):** **100.0%** (`MRR@3 = 1.0000`) trên cả `bm25` và `hybrid` (Hybrid RRF cải thiện thứ hạng chunk liên quan ở câu nhiều ý `rag_03`: kéo `pol_refund#1` vào top-3 thay cho `pol_billing#2`).
-- **Abstention Rate (2 câu ngoài tài liệu `rag_07`, `rag_08`):** **100.0%** (từ chối khéo, 0 mã bịa).
+### 5.2. So sánh Trước vs Sau thay đổi & Đánh giá Regression — Golden RAG 8 câu (`runs/rag_baseline_bm25.json` vs `runs/rag_eval.json`)
+- **Thay đổi được đánh giá:** Nâng cấp bộ truy xuất chính sách từ **Trước (Baseline: `bm25` thuần)** sang **Sau (`hybrid`: BM25 + TF-IDF Subword Vector kết hợp RRF `k=60`)** trên cùng kho `7` tài liệu (`data/policies/*.md` → `18` chunks `[pol_...#n]`, 0 dữ liệu đơn hàng/tồn kho).
+
+| Chỉ số | Trước — Baseline (`runs/rag_baseline_bm25.json`) | Sau — Hybrid RRF (`runs/rag_eval.json`) | Thay đổi |
+|---|---:|---:|---|
+| **Recall@3** (6 câu trong phạm vi) | `100.0%` (`6/6`) | `100.0%` (`6/6`) | Giữ vững (`0.0%`) |
+| **MRR@3** | `1.0000` | `1.0000` | Giữ vững (`0.0000`) |
+| **Abstention Rate** (2 câu ngoài tài liệu `rag_07`, `rag_08`) | `100.0%` (`2/2`) | `100.0%` (`2/2`) | Giữ vững (`0.0%`) |
+| **Overall Accuracy** (8 câu) | `100.0%` (`8/8`) | `100.0%` (`8/8`) | Giữ vững (`0.0%`) |
+| **Top-3 câu nhiều ý `rag_03`** | `pol_refund#2`, `pol_refund#3`, `pol_billing#2` | `pol_refund#2`, `pol_refund#3`, `pol_refund#1` | **Cải thiện** (kéo đúng `pol_refund#1` vào top-3) |
+
+- **Kết luận Regression:** **Không có regression (`0/8` case bị tụt)** — toàn bộ 8/8 câu đều giữ vững `PASSED`, đồng thời cải thiện chất lượng chunk top-3 ở câu nhiều ý `rag_03`.
 
 ### 5.3. Dashboard 5 chỉ số Observability (`scripts/dashboard.py --file runs/eval_audit.jsonl`)
 - **Tỷ lệ xử lý an toàn:** `100.0%` (`33` luồng chạy gồm 30 phiên + 3 phiên resume hoàn tiền, `105` spans)
