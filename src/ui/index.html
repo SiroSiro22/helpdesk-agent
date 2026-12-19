@@ -264,6 +264,7 @@
     <div class="header-controls">
       <span class="pill" id="modelBadge">Model: ...</span>
       <span class="pill" id="customerBadge">Khách: chưa định danh</span>
+      <span class="pill" id="keepWarmPill" title="Tự động giữ ấm KV Cache (tối đa 3 ping) khi bạn tạm treo máy">🔥 Keep-Warm: Auto</span>
       <label class="mcp-toggle" title="Bật để gọi API đơn hàng/tồn kho/ticket qua FastMCP Server (stdio)">
         <input type="checkbox" id="mcpToggle" />
         <span>Dùng MCP Server (#9)</span>
@@ -372,10 +373,25 @@
         <div class="section-title">Dashboard 5 chỉ số Observability (runs/*.jsonl)</div>
         <div class="kv-grid" id="dashGrid"></div>
 
-        <div class="section-title">Prompt Cache & Keep-Warm Telemetry</div>
+        <div class="section-title">Prompt Cache & Auto Keep-Warm Telemetry</div>
         <div id="cacheStatsBox" class="list-card"></div>
+        <div class="list-card" style="display:flex;flex-direction:column;gap:6px">
+          <label style="display:flex;align-items:center;gap:6px;font-weight:600;cursor:pointer">
+            <input type="checkbox" id="autoKeepWarmToggle" checked />
+            <span>Bật Auto Keep-Warm (tối đa 3 lần ping)</span>
+          </label>
+          <div style="display:flex;align-items:center;gap:6px">
+            <span class="session-meta">Chu kỳ ping:</span>
+            <select id="keepWarmInterval" style="flex:1;padding:4px 8px;font-size:12px">
+              <option value="120" selected>120 giây (2 phút)</option>
+              <option value="270">270 giây (Chuẩn 0.9 × TTL 5 phút)</option>
+              <option value="30">30 giây (Demo nhanh)</option>
+            </select>
+          </div>
+          <div id="keepWarmCountdown" class="session-meta">Đang chờ lượt chat đầu tiên để kích hoạt...</div>
+        </div>
         <button class="btn btn-outline btn-sm" id="btnKeepWarm" style="width:100%;margin-bottom:10px">
-          🔥 Thử kiểm tra cổng Keep-Warm Ping (idle 120s)
+          🔥 Ping giữ ấm ngay (test thủ công)
         </button>
         <div id="keepWarmOut"></div>
 
@@ -390,6 +406,12 @@
       sessionId: null,
       sending: false,
       scenarios: [],
+      hasTurns: false,
+      keepWarmCount: 0,
+      keepWarmMax: 3,
+      lastActivityAt: Date.now(),
+      lastPingAt: Date.now(),
+      pingInFlight: false,
     };
 
     const $ = (id) => document.getElementById(id);
@@ -508,11 +530,15 @@
 
       // Cache telemetry
       const cs = snap.cache_stats || {};
+      state.hasTurns = (cs.turns || 0) > 0 || (snap.messages && snap.messages.length > 0);
+      state.keepWarmCount = cs.keep_warm_ping_count ?? cs.keep_warm_pings_sent ?? 0;
+      state.keepWarmMax = cs.keep_warm_max_pings ?? 3;
       $("cacheStatsBox").innerHTML = `
         <div><strong>Lượt hỏi:</strong> ${cs.turns || 0} · <strong>Prefix invalidations:</strong> ${cs.prefix_invalidations || 0}</div>
         <div><strong>Prompt tokens:</strong> ${cs.prompt_tokens || 0} · <strong>Cached:</strong> ${cs.cached_tokens || 0} (${((cs.cache_hit_rate || 0) * 100).toFixed(1)}%)</div>
-        <div><strong>Keep-Warm Pings đã gửi:</strong> ${cs.keep_warm_pings_sent || 0} / 3</div>
+        <div><strong>Keep-Warm Pings phiên này:</strong> ${state.keepWarmCount} / ${state.keepWarmMax} (tổng: ${cs.keep_warm_pings_sent || 0})</div>
       `;
+      updateKeepWarmUI();
     }
 
     async function refreshSessionsAndState() {
@@ -594,9 +620,81 @@
       `;
     }
 
+    function resetIdleClock() {
+      const now = Date.now();
+      state.lastActivityAt = now;
+      state.lastPingAt = now;
+      updateKeepWarmUI();
+    }
+
+    function updateKeepWarmUI() {
+      const enabled = $("autoKeepWarmToggle") && $("autoKeepWarmToggle").checked;
+      const intervalSec = Number($("keepWarmInterval") ? $("keepWarmInterval").value : 120);
+      const tabVisible = document.visibilityState === "visible";
+      const pill = $("keepWarmPill");
+      const cd = $("keepWarmCountdown");
+      if (!pill || !cd) return;
+
+      if (!enabled) {
+        pill.textContent = "🔥 Keep-Warm: OFF";
+        cd.textContent = "Auto Keep-Warm đang tắt.";
+        return;
+      }
+      if (!state.hasTurns) {
+        pill.textContent = `🔥 Keep-Warm: Auto (${intervalSec}s)`;
+        cd.textContent = "Chờ có ít nhất 1 lượt chat (prefix > 2.000 token) để tự động giữ ấm.";
+        return;
+      }
+      if (state.keepWarmCount >= state.keepWarmMax) {
+        pill.textContent = `🔥 Keep-Warm: Đủ ${state.keepWarmCount}/${state.keepWarmMax}`;
+        cd.textContent = `Đã đạt trần tối đa ${state.keepWarmMax} lần ping. Gửi tin nhắn mới để reset bộ đếm.`;
+        return;
+      }
+      if (!tabVisible) {
+        pill.textContent = "🔥 Keep-Warm: Tab ẩn";
+        cd.textContent = "Tab đang ẩn (tab_alive=false) — tạm dừng ping để tiết kiệm chi phí.";
+        return;
+      }
+      const elapsedSinceLast = Math.floor((Date.now() - state.lastPingAt) / 1000);
+      const remain = Math.max(0, intervalSec - elapsedSinceLast);
+      pill.textContent = `🔥 Keep-Warm: ${remain}s (${state.keepWarmCount}/${state.keepWarmMax})`;
+      cd.textContent = `Đếm ngược ping #${state.keepWarmCount + 1}/${state.keepWarmMax}: còn ${remain}s (tổng idle: ${Math.floor((Date.now() - state.lastActivityAt) / 1000)}s).`;
+    }
+
+    async function triggerKeepWarmPing(isAuto = false) {
+      if (!state.sessionId || state.pingInFlight || state.sending) return;
+      state.pingInFlight = true;
+      const idleSec = isAuto
+        ? Math.max(1, Math.round((Date.now() - state.lastActivityAt) / 1000))
+        : Number($("keepWarmInterval").value || 120);
+      try {
+        const res = await api("/api/keep-warm", {
+          method: "POST",
+          body: JSON.stringify({
+            session_id: state.sessionId,
+            idle_seconds: idleSec,
+            tab_alive: document.visibilityState === "visible",
+            dry_run: false,
+          }),
+        });
+        state.lastPingAt = Date.now();
+        const tag = isAuto ? "AUTO PING" : "MANUAL PING";
+        $("keepWarmOut").innerHTML = `<div class="json-box mono">[${tag}] ${escapeHtml(JSON.stringify(res.decision, null, 2))}</div>`;
+        const snap = await api(`/api/session?session_id=${encodeURIComponent(state.sessionId)}`);
+        renderSession(snap);
+        await refreshSessionsAndState();
+      } catch (err) {
+        $("keepWarmOut").innerHTML = `<div class="list-card" style="color:#991b1b">Keep-Warm lỗi: ${escapeHtml(err.message)}</div>`;
+      } finally {
+        state.pingInFlight = false;
+        updateKeepWarmUI();
+      }
+    }
+
     async function sendMessage(text, overrideOpts = {}) {
       if (state.sending || !text.trim()) return;
       state.sending = true;
+      resetIdleClock();
       $("btnSend").disabled = true;
 
       // Append optimistic user message + loading indicator
@@ -733,19 +831,34 @@
       $("btnApprove").addEventListener("click", () => handleApproval(true));
       $("btnReject").addEventListener("click", () => handleApproval(false));
 
-      $("btnKeepWarm").addEventListener("click", async () => {
-        const res = await api("/api/keep-warm", {
-          method: "POST",
-          body: JSON.stringify({ session_id: state.sessionId, idle_seconds: 120 }),
-        });
-        $("keepWarmOut").innerHTML = `<div class="json-box mono">${escapeHtml(JSON.stringify(res.decision, null, 2))}</div>`;
-        const snap = await api(`/api/session?session_id=${encodeURIComponent(state.sessionId)}`);
-        renderSession(snap);
+      $("btnKeepWarm").addEventListener("click", () => triggerKeepWarmPing(false));
+      $("autoKeepWarmToggle").addEventListener("change", () => {
+        state.lastPingAt = Date.now();
+        updateKeepWarmUI();
       });
+      $("keepWarmInterval").addEventListener("change", () => {
+        state.lastPingAt = Date.now();
+        updateKeepWarmUI();
+      });
+      document.addEventListener("visibilitychange", updateKeepWarmUI);
+
+      // Vòng lặp Auto Keep-Warm mỗi 1 giây: tự động ping khi đủ chu kỳ & vượt qua 4 cổng (tối đa 3 ping)
+      setInterval(() => {
+        updateKeepWarmUI();
+        if (!$("autoKeepWarmToggle").checked) return;
+        if (!state.sessionId || !state.hasTurns || state.sending || state.pingInFlight) return;
+        if (state.keepWarmCount >= state.keepWarmMax) return;
+        if (document.visibilityState !== "visible") return;
+        const intervalMs = Number($("keepWarmInterval").value || 120) * 1000;
+        if (Date.now() - state.lastPingAt >= intervalMs) {
+          triggerKeepWarmPing(true);
+        }
+      }, 1000);
 
       // Initial session load
       const snap = await api("/api/session");
       renderSession(snap);
+      resetIdleClock();
       await refreshSessionsAndState();
     }
 

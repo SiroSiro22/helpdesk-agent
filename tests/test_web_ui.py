@@ -117,10 +117,22 @@ def test_web_ui_endpoints_chat_approval_and_state(tmp_path):
         assert len(st["refunds"]) == 1
         assert st["refunds"][0]["refund_id"] == "RF-0001"
 
-        # 5. Keep-Warm dry-run check
-        kw = _http_json(f"{base}/api/keep-warm", {"session_id": sid, "idle_seconds": 120})
-        assert kw["ok"] is True
-        assert "should_ping" in kw["decision"]
+        # 5. Keep-Warm auto-ping check: tối đa 3 lần ping, lần thứ 4 tự chặn (max_pings_reached)
+        for expected_idx in (1, 2, 3):
+            kw = _http_json(
+                f"{base}/api/keep-warm",
+                {"session_id": sid, "idle_seconds": 120, "tab_alive": True, "dry_run": True},
+            )
+            assert kw["ok"] is True
+            assert kw["decision"]["should_ping"] is True
+            assert kw["decision"]["ping_index"] == expected_idx
+
+        kw4 = _http_json(
+            f"{base}/api/keep-warm",
+            {"session_id": sid, "idle_seconds": 120, "tab_alive": True, "dry_run": True},
+        )
+        assert kw4["decision"]["should_ping"] is False
+        assert kw4["decision"]["reason"] == "max_pings_reached"
     finally:
         server.shutdown()
         server.server_close()

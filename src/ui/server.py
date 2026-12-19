@@ -209,6 +209,8 @@ class UIRuntime:
             use_mcp=use_mcp,
             response_cache=self.faq_cache,
         )
+        # Ngưỡng prefix thực tế cho Helpdesk Agent (SYSTEM_PROMPT + 8 TOOLS_SPEC ~2.2k tokens > 1024 chuẩn KV Cache)
+        sess.keep_warm.min_prefix_tokens = 2000
         if stored.history:
             sess.history = list(stored.history)
             if sess.history[0].get("role") != "system":
@@ -340,6 +342,8 @@ class UIRuntime:
                     "cache_hit_rate": round(t.cache_hit_rate, 4),
                     "prefix_invalidations": t.prefix_invalidations,
                     "keep_warm_pings_sent": t.keep_warm_pings_sent,
+                    "keep_warm_ping_count": sess.keep_warm.ping_count,
+                    "keep_warm_max_pings": sess.keep_warm.max_pings,
                 },
             }
 
@@ -413,26 +417,69 @@ class UIRuntime:
             snap["approval_outcome"] = outcome
             return snap
 
-    def handle_keep_warm_check(self, *, session_id: str, idle_seconds: float = 120.0) -> dict[str, Any]:
+    def handle_keep_warm_check(
+        self,
+        *,
+        session_id: str,
+        idle_seconds: float = 120.0,
+        tab_alive: bool = True,
+        dry_run: bool = False,
+        prefix_tokens_override: int | None = None,
+    ) -> dict[str, Any]:
         with self._lock:
             sess = self.get_or_create_session(session_id)
-            prefix_tokens = max(2048, sess.cache_telemetry.total_prompt_tokens or 2500)
+            has_turns = sess.cache_telemetry.turns > 0 or len(sess.history) > 1
+            if prefix_tokens_override is not None:
+                prefix_tokens = int(prefix_tokens_override)
+            elif has_turns:
+                # Ước lượng prefix thực tế từ prompt_tokens lượt gần nhất (hoặc tối thiểu ~2200 token của SYSTEM_PROMPT + TOOLS_SPEC)
+                prefix_tokens = max(2200, sess.cache_telemetry.total_prompt_tokens)
+            else:
+                prefix_tokens = 0
+
             decision = sess.check_or_send_keep_warm(
                 prefix_tokens=prefix_tokens,
-                tab_alive=True,
+                tab_alive=tab_alive,
                 idle_seconds=idle_seconds,
-                dry_run=True,
+                dry_run=dry_run,
             )
             self._save_session(sess)
+            if decision.should_ping:
+                from datetime import datetime, timezone
+                from src.observability.audit_log import write_trace_jsonl
+
+                write_trace_jsonl(
+                    self.audit_file,
+                    [
+                        {
+                            "run_id": f"keepwarm-{sess.session_id}-{decision.ping_index}",
+                            "seq": 1,
+                            "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                            "event": "keep_warm_ping",
+                            "session_id": sess.session_id,
+                            "ping_index": decision.ping_index,
+                            "max_pings": sess.keep_warm.max_pings,
+                            "prefix_tokens": prefix_tokens,
+                            "idle_seconds": round(idle_seconds, 1),
+                            "p_return": round(decision.p_return, 4),
+                            "break_even_prob": round(decision.break_even_prob, 4),
+                            "dry_run": dry_run,
+                        }
+                    ],
+                )
             return {
                 "ok": True,
                 "decision": {
                     "should_ping": decision.should_ping,
                     "reason": decision.reason,
                     "ping_index": decision.ping_index,
+                    "ping_count_after": sess.keep_warm.ping_count,
+                    "max_pings": sess.keep_warm.max_pings,
+                    "prefix_tokens": prefix_tokens,
                     "p_return": round(decision.p_return, 4),
                     "break_even_prob": round(decision.break_even_prob, 4),
                     "expected_saving_usd": round(decision.expected_saving_usd, 6),
+                    "dry_run": dry_run,
                 },
             }
 
@@ -574,6 +621,9 @@ def _make_handler(runtime: UIRuntime):
                     res = runtime.handle_keep_warm_check(
                         session_id=str(body.get("session_id") or ""),
                         idle_seconds=float(body.get("idle_seconds", 120.0)),
+                        tab_alive=bool(body.get("tab_alive", True)),
+                        dry_run=bool(body.get("dry_run", False)),
+                        prefix_tokens_override=body.get("prefix_tokens"),
                     )
                     self._send_json(res)
                     return
