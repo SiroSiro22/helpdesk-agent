@@ -34,6 +34,7 @@ from src.config import (
 from src.memory import CustomerMemoryStore
 from src.rag.indexer import DEFAULT_POLICY_INDEX_FILE
 from src.session_store import SessionStore, StoredSession
+from src.tools import clear_tool_cache
 from src.workflows import DEFAULT_REFUND_CHECKPOINT_DB, get_pending_refund_approval
 
 INDEX_HTML_PATH = Path(__file__).resolve().parent / "index.html"
@@ -511,6 +512,50 @@ class UIRuntime:
                 },
             }
 
+    def reset_demo_data(self) -> dict[str, Any]:
+        """Dọn sạch toàn bộ dữ liệu test sinh ra trong lúc demo (tickets, refunds, handoffs, memory, checkpoints, ui_audit).
+
+        KHÔNG đụng vào dữ liệu gốc (orders.json, inventory.json, data/policies/*.md).
+        """
+        with self._lock:
+            removed: list[str] = []
+            for path in (
+                self.tickets_file,
+                self.refunds_file,
+                self.handoffs_file,
+                self.memory_file,
+                self.checkpoint_db,
+                self.audit_file,
+            ):
+                if path.exists():
+                    try:
+                        path.unlink()
+                        removed.append(path.name)
+                    except OSError:
+                        pass
+                # Dọn luôn file lock nếu có
+                lock_path = path.parent / f".{path.name}.lock"
+                if lock_path.exists():
+                    try:
+                        lock_path.unlink()
+                    except OSError:
+                        pass
+
+            # Xoá các phiên cũ trong SessionStore để khung chat & danh sách phiên sạch hoàn toàn
+            for item in self.session_store.list_sessions():
+                self.session_store.delete_session(item["session_id"])
+
+            self._sessions.clear()
+            self._session_names.clear()
+            self._last_runs.clear()
+            self._display_logs.clear()
+            self.faq_cache.clear()
+            clear_tool_cache()
+
+            fresh = self.create_new_session()
+            fresh["reset_removed"] = removed
+            return fresh
+
     def inspect_state(self, session_id: str | None = None) -> dict[str, Any]:
         with self._lock:
             audit_files = sorted(RUNS_DIR.glob("*.jsonl"))
@@ -653,6 +698,10 @@ def _make_handler(runtime: UIRuntime):
                         dry_run=bool(body.get("dry_run", False)),
                         prefix_tokens_override=body.get("prefix_tokens"),
                     )
+                    self._send_json(res)
+                    return
+                if parsed.path == "/api/reset-demo":
+                    res = runtime.reset_demo_data()
                     self._send_json(res)
                     return
                 self._send_json({"ok": False, "error": "Not found"}, status=HTTPStatus.NOT_FOUND)

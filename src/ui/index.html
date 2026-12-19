@@ -278,6 +278,9 @@
         <input type="checkbox" id="mcpToggle" />
         <span>Dùng MCP Server (#9)</span>
       </label>
+      <button class="btn btn-sm" id="btnResetDemo" style="background:rgba(255,255,255,0.2);color:#fff;border:1px solid rgba(255,255,255,0.35)" title="Xoá sạch tickets, refunds, handoffs, memory, checkpoint hoàn tiền và phiên chat cũ về 0">
+        🧹 Reset dữ liệu demo
+      </button>
     </div>
   </header>
 
@@ -851,6 +854,26 @@
 
       $("btnApprove").addEventListener("click", () => handleApproval(true));
       $("btnReject").addEventListener("click", () => handleApproval(false));
+
+      $("btnResetDemo").addEventListener("click", async () => {
+        if (state.sending) return;
+        if (!confirm("Xoá sạch dữ liệu test cũ (tickets, refunds, handoffs, memory, checkpoint hoàn tiền và các phiên chat) về 0?")) return;
+        $("btnResetDemo").disabled = true;
+        try {
+          const fresh = await api("/api/reset-demo", { method: "POST", body: "{}" });
+          $("keepWarmOut").innerHTML = "";
+          $("lastToolCalls").innerHTML = '<span class="session-meta">Chưa có lượt gọi tool nào.</span>';
+          $("citationBox").innerHTML = '<span class="session-meta">Sẽ hiện khi gọi RAG chính sách.</span>';
+          renderSession(fresh);
+          resetIdleClock();
+          await refreshSessionsAndState();
+          $("runStrip").innerHTML = '<span class="badge badge-ok">🧹 Đã dọn sạch dữ liệu test về 0!</span> Sẵn sàng quay demo mới.';
+        } catch (err) {
+          alert("Lỗi reset dữ liệu: " + err.message);
+        } finally {
+          $("btnResetDemo").disabled = false;
+        }
+      });
 
       $("btnKeepWarm").addEventListener("click", () => triggerKeepWarmPing(false));
       $("autoKeepWarmToggle").addEventListener("change", () => {

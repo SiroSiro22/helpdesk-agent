@@ -138,6 +138,16 @@ def test_web_ui_endpoints_chat_approval_and_state(tmp_path):
         )
         assert kw4["decision"]["should_ping"] is False
         assert kw4["decision"]["reason"] == "max_pings_reached"
+
+        # 6. Reset dữ liệu demo 1-click -> xoá sạch refunds/audit/sessions về 0
+        reset_res = _http_json(f"{base}/api/reset-demo", {})
+        assert reset_res["ok"] is True
+        assert reset_res["session_id"] != sid
+        st_after = _http_json(f"{base}/api/state?session_id={reset_res['session_id']}")
+        assert st_after["refunds"] == []
+        assert st_after["tickets"] == []
+        assert st_after["handoffs"] == []
+        assert st_after["recent_audit"] == []
     finally:
         server.shutdown()
         server.server_close()
