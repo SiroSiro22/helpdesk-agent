@@ -187,6 +187,15 @@
       background: var(--surface-alt); border: 1px solid var(--border);
       color: var(--text); border-bottom-left-radius: 4px;
     }
+    .msg.assistant .bubble.blocked {
+      background: #fef2f2; border: 1.5px solid #dc2626; color: #7f1d1d;
+    }
+    .msg.assistant .bubble.handoff {
+      background: #eff6ff; border: 1.5px solid #2563eb; color: #1e3a8a;
+    }
+    .msg.assistant .bubble.awaiting {
+      background: #fffbeb; border: 1.5px solid #d97706; color: #78350f;
+    }
     .cite-chip {
       display: inline-block; padding: 0 6px; border-radius: 6px;
       background: var(--primary-soft); color: var(--primary-dark);
@@ -469,7 +478,19 @@
       for (const m of msgs) {
         const div = document.createElement("div");
         div.className = `msg ${m.role}`;
-        div.innerHTML = `<div class="bubble">${formatRichText(m.content)}</div>`;
+        let extraCls = "";
+        let tagHtml = "";
+        if (m.role === "assistant" && m.stop_reason === "blocked_injection") {
+          extraCls = " blocked";
+          tagHtml = '<div style="margin-bottom:5px"><span class="badge badge-danger">🛡️ PROMPT INJECTION BỊ CHẶN (0 LLM call)</span></div>';
+        } else if (m.role === "assistant" && m.stop_reason === "escalated_handoff") {
+          extraCls = " handoff";
+          tagHtml = '<div style="margin-bottom:5px"><span class="badge badge-blue">👤 ĐÃ CHUYỂN NHÂN VIÊN THẬT (HANDOFF)</span></div>';
+        } else if (m.role === "assistant" && m.stop_reason === "awaiting_approval") {
+          extraCls = " awaiting";
+          tagHtml = '<div style="margin-bottom:5px"><span class="badge badge-warn">⏸️ TẠM DỪNG CHỜ QUẢN LÝ DUYỆT (interrupt)</span></div>';
+        }
+        div.innerHTML = `<div class="bubble${extraCls}">${tagHtml}${formatRichText(m.content)}</div>`;
         box.appendChild(div);
       }
       box.scrollTop = box.scrollHeight;

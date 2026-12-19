@@ -187,6 +187,7 @@ class UIRuntime:
         self._sessions: dict[str, HelpdeskSession] = {}
         self._session_names: dict[str, str | None] = {}
         self._last_runs: dict[str, dict[str, Any]] = {}
+        self._display_logs: dict[str, list[dict[str, Any]]] = {}
 
     def _build_session(self, stored: StoredSession, *, use_mcp: bool = False) -> HelpdeskSession:
         mem_store = CustomerMemoryStore(self.memory_file)
@@ -228,7 +229,27 @@ class UIRuntime:
                 cp_db = Path(saved_pending.get("checkpoint_db") or self.checkpoint_db)
                 if get_pending_refund_approval(saved_pending["thread_id"], checkpoint_db=cp_db) is not None:
                     sess.pending_approval = saved_pending
+            saved_display = stored.stats.get("display_messages")
+            if isinstance(saved_display, list):
+                self._display_logs[sess.session_id] = list(saved_display)
         return sess
+
+    def _history_to_visible_messages(self, history: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        visible: list[dict[str, Any]] = []
+        for m in history:
+            role = m.get("role")
+            content = (m.get("content") or "").strip()
+            if role == "user" and content:
+                clean_user = content.split("\n\n[Customer Memory")[0].split("\n\n[Intent]:")[0].strip()
+                visible.append({"role": "user", "content": clean_user})
+            elif role == "assistant" and content:
+                visible.append({"role": "assistant", "content": content})
+        return visible
+
+    def _ensure_display_log(self, sess: HelpdeskSession) -> list[dict[str, Any]]:
+        if sess.session_id not in self._display_logs:
+            self._display_logs[sess.session_id] = self._history_to_visible_messages(sess.history)
+        return self._display_logs[sess.session_id]
 
     def _save_session(self, sess: HelpdeskSession) -> None:
         t = sess.cache_telemetry
@@ -245,6 +266,7 @@ class UIRuntime:
                 "prefix_invalidations": t.prefix_invalidations,
                 "keep_warm_pings_sent": t.keep_warm_pings_sent,
                 "pending_approval": sess.pending_approval,
+                "display_messages": self._ensure_display_log(sess),
             },
         )
 
@@ -300,6 +322,7 @@ class UIRuntime:
             self._sessions.pop(deleted.session_id, None)
             self._session_names.pop(deleted.session_id, None)
             self._last_runs.pop(deleted.session_id, None)
+            self._display_logs.pop(deleted.session_id, None)
             return {"ok": True, "deleted_session_id": deleted.session_id}
 
     def list_sessions(self) -> list[dict[str, Any]]:
@@ -309,16 +332,7 @@ class UIRuntime:
     def session_snapshot(self, session_id: str) -> dict[str, Any]:
         with self._lock:
             sess = self.get_or_create_session(session_id)
-            visible_messages: list[dict[str, str]] = []
-            for m in sess.history:
-                role = m.get("role")
-                content = (m.get("content") or "").strip()
-                if role == "user" and content:
-                    # Ẩn phần [Intent] & [Customer Memory] nội bộ để khung chat sạch đẹp
-                    clean_user = content.split("\n\n[Customer Memory")[0].split("\n\n[Intent]:")[0].strip()
-                    visible_messages.append({"role": "user", "content": clean_user})
-                elif role == "assistant" and content:
-                    visible_messages.append({"role": "assistant", "content": content})
+            visible_messages = list(self._ensure_display_log(sess))
 
             t = sess.cache_telemetry
             mem_store = CustomerMemoryStore(self.memory_file)
@@ -362,6 +376,11 @@ class UIRuntime:
         with self._lock:
             sess = self.get_or_create_session(session_id, customer_id=customer_id, use_mcp=use_mcp)
             res = sess.send(clean_msg)
+            # Ghi vào display_log riêng của UI để luôn hiển thị cả các lượt bị chặn Injection / Handoff
+            # trong khi vẫn giữ sạch sess.history gửi lên LLM (không nhiễm prompt độc vào ngữ cảnh sau)
+            dlog = self._ensure_display_log(sess)
+            dlog.append({"role": "user", "content": clean_msg})
+            dlog.append({"role": "assistant", "content": res.answer, "stop_reason": res.stop_reason})
             self._save_session(sess)
 
             tool_calls = [
@@ -412,6 +431,15 @@ class UIRuntime:
         with self._lock:
             sess = self.get_or_create_session(session_id)
             outcome = sess.resolve_refund_approval(approved=approved, approver=approver, note=note)
+            if outcome.get("ok") and outcome.get("message"):
+                dlog = self._ensure_display_log(sess)
+                dlog.append(
+                    {
+                        "role": "assistant",
+                        "content": outcome["message"],
+                        "stop_reason": outcome.get("status") or "completed",
+                    }
+                )
             self._save_session(sess)
             snap = self.session_snapshot(sess.session_id)
             snap["approval_outcome"] = outcome
