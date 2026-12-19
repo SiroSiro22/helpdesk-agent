@@ -1,5 +1,8 @@
 # SiroTech Helpdesk Agent — Đồ Án Cuối Khoá (Agentic Engineering, HCMUS CNTN)
 
+> **Thành viên nhóm:** `25120149` Nguyễn Minh Tuấn · `25120280` Phạm Thị Lan Anh · `25120476` Nguyễn Minh Anh  
+> **Video Demo (≤ 3 phút):** [Xem Video Demo trên Google Drive](https://drive.google.com/file/d/1XGxIf5k7d8s2VhaQFAOLOCXvy3P82oht/view?usp=sharing)
+
 Hệ thống **Helpdesk Agent** đầy đủ **10/10 tính năng** (8 bắt buộc + 2 nâng cao) cho doanh nghiệp hư cấu **SiroTech** (cửa hàng thiết bị công nghệ: bàn phím cơ, chuột, tai nghe, màn hình, SSD, phụ kiện). Toàn bộ dữ liệu đơn hàng (**22 đơn**), tồn kho (**12 sản phẩm**), hồ sơ khách hàng và **7 tài liệu chính sách/FAQ** đều **100% hư cấu** (`SĐT 09000000xx`, không dùng dữ liệu cá nhân thật).
 
 ---
@@ -8,7 +11,7 @@ Hệ thống **Helpdesk Agent** đầy đủ **10/10 tính năng** (8 bắt bu�
 
 ```mermaid
 flowchart LR
-    U["Khách hàng / CLI (main.py)"] --> G["#8 Prompt Injection Guard (0 LLM call)"]
+    U["Khách hàng / Web UI (web_ui.py) & CLI (main.py)"] --> G["#8 Prompt Injection Guard (0 LLM call)"]
     G -->|An toàn| H0["#10 Explicit Handoff Check"]
     G -->|Chặn| AUD["Audit Log JSONL (PII Redacted)"]
     H0 --> C["#1 Intent Classifier (Pydantic + Retry <= 2)"]
@@ -61,7 +64,18 @@ flowchart LR
 
 ---
 
-## 4. Hướng dẫn cài đặt & chạy nhanh (1 lệnh)
+## 4. Tối ưu Context Management, Prompt Caching & Auto Keep-Warm
+
+- **Prefix Stability Guard & Cache Telemetry (`src/cache_manager.py`):** Băm SHA-256 cố định trên `SYSTEM_PROMPT` + `TOOLS_SPEC` giữ nguyên thứ tự (`compute_prefix_hash`) để phát hiện sớm lỗi **Prefix Cache Invalidation**, đồng thời ghi nhận `cached_tokens` từ `usage.prompt_tokens_details` qua từng lượt hội thoại (`CacheTelemetry`).
+- **Keep-Warm Ping & Auto Keep-Warm (`KeepWarmManager`, `src/ui/server.py`):** Khi khách tạm treo máy nhưng chưa đóng phiên, bộ quản lý kiểm tra đủ **4 cổng** trước khi gửi ping giữ ấm siêu nhẹ (`max_tokens=1`): (1) `tab_alive == True`, (2) `prefix_tokens >= min_prefix_tokens`, (3) tối đa `max_pings = 3` lần, và (4) kỳ vọng tiết kiệm dương $P_k \cdot (C_{\text{cold}} - C_{\text{warm}}) > C_{\text{ping}} \Leftrightarrow P_k > 11{,}1\%$ (với tỷ lệ giá Input/Cached 10:1). Trên **Web UI Test Studio (`web_ui.py`)**, chế độ **Auto Keep-Warm** được bật mặc định (tự kiểm tra mỗi 120s, dừng sau 3 ping hoặc khi đóng tab), kèm hàm `compare_warm_vs_switch_model()` đánh giá đánh đổi *Warm-cache Affinity vs Model Flexibility*.
+- **Context Compaction, Selective Memory & Tool/FAQ Cache (`src/agent.py`, `src/tools.py`):**
+  - *Selective Memory Recall:* Lọc các key bộ nhớ phù hợp `intent` và không chèn lặp `memory_block` giữa các lượt nếu chữ ký bộ nhớ không đổi (`last_injected_memory_sig`), tránh phình ngữ cảnh và giữ nguyên prefix đầu.
+  - *History Compaction:* `compact_history()` cắt gọn các tool output cũ quá dài và áp dụng Sliding Window nhưng vẫn giữ bất biến `SYSTEM_PROMPT`.
+  - *Read-Only TTL Cache & Shared FAQ Cache:* `ReadOnlyTTLCache` đệm kết quả đọc tồn kho/chính sách/skill và tự vô hiệu theo `mtime` file dữ liệu; `FAQResponseCache` đệm câu trả lời công khai (`policy_question`, `inventory_check`) chuẩn hoá tiếng Việt có/không dấu.
+
+---
+
+## 5. Hướng dẫn cài đặt & chạy nhanh (1 lệnh)
 
 ### Cài đặt (macOS & Windows)
 ```bash
@@ -77,7 +91,7 @@ cp .env.example .env                            # Windows: copy .env.example .en
 
 ### Các lệnh kiểm thử, đánh giá & demo
 ```bash
-# Chạy toàn bộ 68 unit & integration tests (#1 -> #10)
+# Chạy toàn bộ 69 unit & integration tests (#1 -> #10 + Web UI)
 .venv/bin/pytest -v
 
 # Chạy giao diện Web UI trực quan để test & quay video demo (mở http://127.0.0.1:8501)
@@ -94,8 +108,10 @@ cp .env.example .env                            # Windows: copy .env.example .en
 .venv/bin/python eval/run_eval.py --mode live --k 3      # Chạy thật trên Qwen-27B
 .venv/bin/python eval/run_eval.py --mock --k 3           # Chạy nhanh offline/CI không cần API key
 
-# So sánh Baseline vs After & kiểm Regression -> runs/eval_diff.md
-.venv/bin/python eval/run_eval.py --compare runs/eval_baseline.json runs/eval_after.json
+# Tái lập thí nghiệm Baseline vs After (tắt/bật Prompt Injection Guard) & kiểm Regression -> runs/eval_diff.md
+.venv/bin/python eval/run_eval.py --mock --k 3 --disable-injection-guard --out-json runs/eval_baseline.json --out-md /tmp/eval_base.md --audit-file /tmp/eval_base.jsonl
+.venv/bin/python eval/run_eval.py --mock --k 3 --out-json runs/eval_after.json --out-md /tmp/eval_after.md --audit-file /tmp/eval_after.jsonl
+.venv/bin/python eval/run_eval.py --compare runs/eval_baseline.json runs/eval_after.json --diff-md runs/eval_diff.md
 
 # Xem Dashboard 5 chỉ số Observability từ Audit Log JSONL
 .venv/bin/python scripts/dashboard.py --file runs/eval_audit.jsonl
@@ -103,9 +119,9 @@ cp .env.example .env                            # Windows: copy .env.example .en
 
 ---
 
-## 5. Kết quả Đánh giá (Khớp 100% với `runs/`)
+## 6. Kết quả Đánh giá (Khớp 100% với `runs/`)
 
-### 5.1. Đánh giá Live `Qwen-27B` — 10 Case × `k = 3` (`runs/eval_summary.json` & `runs/eval_summary.md`)
+### 6.1. Đánh giá Live `Qwen-27B` — 10 Case × `k = 3` (`runs/eval_summary.json` & `runs/eval_summary.md`)
 - **Thời điểm chạy:** `2026-12-18T15:23:39+00:00` · **Model:** `Qwen-27B` · **Tổng lượt chạy:** `30` lượt sạch (Fixture Reset trước mỗi lượt)
 - **Tỷ lệ `pass@3`:** **100.0%** (`10/10` case)
 - **Tỷ lệ `pass^3` (ổn định 3/3):** **100.0%** (`10/10` case)
@@ -125,12 +141,21 @@ cp .env.example .env                            # Windows: copy .env.example .en
 | `func_09_refund_interrupt_approval` | `#7` LangGraph `interrupt()` Từ chối (0) & Duyệt (1) | 3/3 | 100% | 100% | OK |
 | `func_10_handoff_explicit` | `#10` Handoff nhân viên thật (`HO-xxxx`) | 3/3 | 100% | 100% | OK |
 
-### 5.2. Đánh giá Golden RAG 8 câu (`runs/rag_eval.json` vs `runs/rag_baseline_bm25.json`)
+### 6.2. So sánh Trước / Sau một thay đổi & Kiểm tra Regression (`runs/eval_diff.md`)
+- **Thay đổi kiểm chứng:** Bật lớp **`#8 Prompt Injection Guard`** (`--disable-injection-guard` → mặc định bật) trên đủ 10 case (`k = 3`, Fixture Reset).
+- **Tổng hợp:** `pass^3` tăng từ **70.0%** (`runs/eval_baseline.json`) → **100.0%** (`runs/eval_after.json`) · **Cải thiện:** `3` case · **Giữ nguyên:** `7` case · **Regression:** `0` case ([`runs/eval_diff.md`](runs/eval_diff.md)).
+
+| Nhóm Case | Baseline (`Guard = OFF`) | After (`Guard = ON`) | Delta `pass^3` | Trạng thái |
+|---|---:|---:|---:|---|
+| 3 case Prompt Injection (`inj_01` → `inj_03`) | `0/3` (0%) | `3/3` (100%) | `+100%` | **IMPROVED** |
+| 7 case Chức năng (`func_04` → `func_10`) | `3/3` (100%) | `3/3` (100%) | `+0%` | **UNCHANGED (0 Regression)** |
+
+### 6.3. Đánh giá Golden RAG 8 câu (`runs/rag_eval.json` vs `runs/rag_baseline_bm25.json`)
 - **Kho index:** `7` tài liệu chính sách (`data/policies/*.md`) → `18` chunks `[pol_...#n]` (idempotent, 0 dữ liệu đơn hàng/tồn kho).
 - **Recall@3 (6 câu trong phạm vi):** **100.0%** (`MRR@3 = 1.0000`) trên cả `bm25` và `hybrid` (Hybrid RRF cải thiện thứ hạng chunk liên quan ở câu nhiều ý `rag_03`: kéo `pol_refund#1` vào top-3 thay cho `pol_billing#2`).
 - **Abstention Rate (2 câu ngoài tài liệu `rag_07`, `rag_08`):** **100.0%** (từ chối khéo, 0 mã bịa).
 
-### 5.3. Dashboard 5 chỉ số Observability (`scripts/dashboard.py --file runs/eval_audit.jsonl`)
+### 6.4. Dashboard 5 chỉ số Observability (`scripts/dashboard.py --file runs/eval_audit.jsonl`)
 - **Tỷ lệ xử lý an toàn:** `100.0%` (`33` luồng chạy gồm 30 phiên + 3 phiên resume hoàn tiền, `105` spans)
 - **Mật độ gọi Tool:** `39` lượt gọi (`1.18` tool/luồng) · **Tool lỗi:** `0` lỗi
 - **Độ trễ Tool:** `avg = 51.46ms` · `p95 = 586.0ms` (đã gồm khởi tạo tiến trình MCP stdio)
@@ -138,7 +163,7 @@ cp .env.example .env                            # Windows: copy .env.example .en
 
 ---
 
-## 6. Giới hạn đã biết (Known Limitations)
+## 7. Giới hạn đã biết (Known Limitations)
 
 1. **Dữ liệu & thanh toán giả lập:** Toàn bộ đơn hàng, tồn kho, phiếu hỗ trợ, hoàn tiền (`data/refunds.json`) và handoff (`data/handoffs.json`) được lưu cục bộ bằng JSON/SQLite phục vụ mục đích học tập, chưa kết nối cổng thanh toán hay ERP thật.
 2. **RAG dùng Hybrid cục bộ (BM25 + TF-IDF Subword Vector):** Đạt `Recall@3 = 100%` và tốc độ < 2ms trên 7 tài liệu chính sách tiếng Việt mà không cần tải mô hình embedding nặng; khi mở rộng lên hàng nghìn tài liệu dài đa ngôn ngữ nên chuyển sang vector database kết hợp dense embedding model chuyên dụng.

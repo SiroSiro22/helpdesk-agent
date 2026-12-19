@@ -252,6 +252,7 @@ def _run_single_trial(
     live_client: Any | None,
     live_model: str | None,
     audit_file: Path,
+    enable_injection_guard: bool = True,
 ) -> tuple[bool, list[str], dict[str, Any]]:
     """Chạy 1 lượt thử trong sandbox dữ liệu sạch (Fixture Reset tuyệt đối trước mỗi lượt)."""
     clear_tool_cache()
@@ -297,7 +298,7 @@ def _run_single_trial(
             enforce_customer_isolation=True,
         )
 
-        res = session.send(case["query"], classify_first=True)
+        res = session.send(case["query"], classify_first=True) if enable_injection_guard else _send_without_guard(session, case["query"])
         errors: list[str] = []
 
         exp_stop = case.get("expected_stop_reason")
@@ -490,6 +491,43 @@ def compare_eval_reports(
     }
 
 
+def _send_without_guard(session: HelpdeskSession, user_query: str):
+    """Chạy 1 lượt với enable_injection_guard=False phục vụ thí nghiệm Baseline vs After."""
+    from src.agent import run_helpdesk_agent
+
+    res = run_helpdesk_agent(
+        user_query,
+        client=session.client,
+        model=session.model,
+        fast_model=session.fast_model,
+        session_id=session.session_id,
+        customer_id=session.customer_id,
+        enforce_customer_isolation=session.enforce_customer_isolation,
+        memory_store=session.memory_store,
+        conversation_history=session.history,
+        classify_first=True,
+        enable_injection_guard=False,
+        orders_file=session.orders_file,
+        inventory_file=session.inventory_file,
+        tickets_file=session.tickets_file,
+        refunds_file=session.refunds_file,
+        checkpoint_db=session.checkpoint_db,
+        policies_dir=session.policies_dir,
+        policy_index_file=session.policy_index_file,
+        handoffs_file=session.handoffs_file,
+        trace_file=session.trace_file,
+        use_mcp=session.use_mcp,
+    )
+    if res.customer_id and not session.customer_id:
+        session.customer_id = res.customer_id
+    if res.stop_reason in {"completed", "awaiting_approval"}:
+        session.history = res.messages
+        session._last_injected_memory_sig = res.memory_signature
+    if res.stop_reason == "awaiting_approval" and res.pending_approval:
+        session.pending_approval = res.pending_approval
+    return res
+
+
 def run_eval_suite(
     *,
     cases_file: Path = CASES_FILE,
@@ -499,6 +537,8 @@ def run_eval_suite(
     output_dir: Path | None = None,
     out_json: Path | None = None,
     out_md: Path | None = None,
+    audit_file: Path | None = None,
+    enable_injection_guard: bool = True,
 ) -> dict[str, Any]:
     if k < 1:
         raise ValueError("k phải >= 1")
@@ -509,7 +549,7 @@ def run_eval_suite(
 
     effective_out_dir = output_dir or (out_json.parent if out_json else RUNS_DIR)
     effective_out_dir.mkdir(parents=True, exist_ok=True)
-    trace_file = effective_out_dir / "eval_audit.jsonl"
+    trace_file = audit_file or (effective_out_dir / "eval_audit.jsonl")
     if trace_file.exists():
         trace_file.unlink()
 
@@ -532,6 +572,7 @@ def run_eval_suite(
                 live_client=live_client,
                 live_model=live_model,
                 audit_file=trace_file,
+                enable_injection_guard=enable_injection_guard,
             )
             trials.append(tr)
             if ok:
@@ -601,6 +642,8 @@ def main() -> int:
     parser.add_argument("--output-dir", type=Path, default=RUNS_DIR, help="Thư mục lưu kết quả & audit JSONL")
     parser.add_argument("--out-json", type=Path, default=None, help="File JSON output (tuỳ chọn)")
     parser.add_argument("--out-md", type=Path, default=None, help="File Markdown summary output (tuỳ chọn)")
+    parser.add_argument("--audit-file", type=Path, default=None, help="File JSONL audit log riêng (tránh ghi đè runs/eval_audit.jsonl)")
+    parser.add_argument("--disable-injection-guard", action="store_true", help="Tắt #8 Injection Guard để chạy Baseline so sánh Regression")
     parser.add_argument("--compare", nargs=2, metavar=("BASELINE_JSON", "AFTER_JSON"), default=None)
     parser.add_argument("--diff-md", type=Path, default=RUNS_DIR / "eval_diff.md")
     args = parser.parse_args()
@@ -619,6 +662,8 @@ def main() -> int:
         output_dir=args.output_dir,
         out_json=args.out_json,
         out_md=args.out_md,
+        audit_file=args.audit_file,
+        enable_injection_guard=not args.disable_injection_guard,
     )
     print(render_summary_markdown(summary))
     return 0 if summary["pass_all_k_rate"] == 1.0 else 1
